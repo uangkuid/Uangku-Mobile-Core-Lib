@@ -53,6 +53,44 @@ kotlin {
         }
     }
 
+    // Web (Vue/Vite + TypeScript) consumer. Kotlin/JS, not wasmJs: @JsExport on wasmJs cannot
+    // export classes, while the JS target gets the WebCrypto provider natively.
+    js(IR) {
+        outputModuleName = "uangku-core-crypto"
+        browser()
+        nodejs {
+            testTask {
+                // The KDF vector gate runs PBKDF2 at the real 600k iterations.
+                useMocha { timeout = "120s" }
+            }
+        }
+        binaries.library()
+        generateTypeScriptDefinitions()
+        useEsModules()
+        // npm semver form of VERSION_NAME: 0.0.1-SNAPSHOT -> 0.0.1-snapshot.0. Resolved to a plain
+        // String here so the packageJson action captures no Project (configuration cache).
+        val npmVersion = providers.gradleProperty("VERSION_NAME").get().replace("-SNAPSHOT", "-snapshot.0")
+        compilations["main"].packageJson {
+            name = "@uangku/core-crypto"
+            version = npmVersion
+        }
+    }
+
+    // `mobileMain` = android + ios. Holds everything Koin-shaped so the JS target never pulls
+    // koin-compose. Declared through the hierarchy template (not manual dependsOn, which would
+    // silently disable the default template and orphan iosMain).
+    @OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
+    applyDefaultHierarchyTemplate {
+        common {
+            group("mobile") {
+                withCompilations {
+                    it.target.platformType == org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType.androidJvm
+                }
+                group("ios") { withIos() }
+            }
+        }
+    }
+
     // Source set declarations.
     // Declaring a target automatically creates a source set with the same name. By default, the
     // Kotlin Gradle Plugin creates additional source sets that depend on each other, since it is
@@ -62,8 +100,6 @@ kotlin {
         commonMain {
             dependencies {
                 implementation(libs.kotlin.stdlib)
-                api(project.dependencies.platform(libs.koin.bom))
-                api(libs.bundles.koin)
                 implementation(libs.kotlinx.coroutines.core)
                 // api (not implementation): guards the cryptography-kotlin provider
                 // @EagerInitialization registration hook against Kotlin/Native DCE.
@@ -77,6 +113,13 @@ kotlin {
                 implementation(libs.kotlin.test)
                 implementation(libs.kotlinx.coroutines.core)
                 implementation(libs.kotlinx.coroutines.test)
+            }
+        }
+
+        getByName("mobileMain") {
+            dependencies {
+                api(project.dependencies.platform(libs.koin.bom))
+                api(libs.bundles.koin)
             }
         }
 
@@ -100,6 +143,22 @@ kotlin {
         }
     }
 
+}
+
+// cryptography-kotlin 0.6.0 is built with Kotlin 2.3.20 and drags kotlin-stdlib/kotlin-dom-api-compat
+// 2.3.20 into the JS classpath. Unlike JVM (stdlib is just a jar) and Native (stdlib ships with the
+// compiler), the JS IR linker is version-locked to its stdlib: a 2.3.0 compiler crashes in
+// JsIrBackendContext ("List is empty") on a 2.3.20 stdlib. Pin the JS configurations back to the
+// compiler's own version; drop this once the catalog's `kotlin` is ≥ 2.3.20.
+configurations.matching { it.name.startsWith("js") }.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.jetbrains.kotlin" &&
+            requested.name in setOf("kotlin-stdlib", "kotlin-stdlib-js", "kotlin-dom-api-compat", "kotlin-test", "kotlin-test-js")
+        ) {
+            useVersion(libs.versions.kotlin.get())
+            because("JS IR linker must match the Kotlin compiler version")
+        }
+    }
 }
 
 // Gradle doesn't stream a test task's captured stdout/stderr to the CI console by default

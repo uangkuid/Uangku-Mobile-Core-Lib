@@ -1,115 +1,81 @@
-# Handoff: Keychain iOS diuji di app bundle sungguhan; CI hijau
+# Handoff: `core_crypto` di web lewat Kotlin/JS
+
+> Handoff sebelumnya (Keychain iOS / harness XCTest, Step 2 belum dimulai) ada di
+> `git show HEAD:handoff.md`. Tidak dibatalkan — hanya bukan tugas aktif.
 
 ## Which plan, which step
 
-Plan: **`plan.md`** di root.
+Plan: **`plan.md`** (web / Kotlin/JS). Step 1–7 selesai. **Phase 1 web (P1–P6) selesai.**
+**Belum di-commit**; perubahan sengaja ditinggalkan di working tree.
 
-- **Step 1 — selesai, landing di `c68e2df`, CI hijau.** Fact-check yang dinebengkan di step itu
-  **sudah dibaca**; hasilnya di `plan.md` §1 "Run lanjutan `c68e2df`".
-- **Step 3 (bersih-bersih) — sebagian ditarik maju dan selesai** di working tree saat ini: probe
-  dihapus, tiga tempat yang menyimpan diagnosis usang dikoreksi. Belum di-commit.
-- **Step 2 (harness XCTest) — belum dimulai, dan sekarang terkonfirmasi wajib.** Alasannya berubah:
-  bukan launchd, tapi entitlement.
+## Phase 1 web: done (terverifikasi)
 
-## Done
+- `kdf/KdfConstants.kt`: `INFO_LOCAL_CACHE_WRAP = "uangku-local-cache-wrap-v1"` (hanya lokal).
+- Baru `commonMain/.../cache/LocalCacheKeyring.kt` (`create` / `open` / `rewrap`, `CacheKeyMaterial`).
+  Tidak masuk Koin.
+- Facade: handle `CacheKey` (`WebHandles.kt`), `CacheKeyResult` (`WebResults.kt`), dan
+  `createCacheKey` / `openCacheKey` / `rewrapCacheKey` / `sealCacheChunk` / `openCacheChunk`
+  (`UangkuCrypto.kt`).
+- Test: `commonTest/.../cache/LocalCacheKeyringTest.kt` (5 test, termasuk pin formula derivasi dan
+  domain separation dari authKey) dan 2 test cache di `jsTest` `UangkuCryptoTest`.
+- Hasil:
+  - `jsNodeTest` 76/76, `testAndroidHostTest` 68/68, metadata `mobileMain`/`iosMain` OK, vector Set A–E
+    tetap lulus.
+  - Smoke test paket (`npm pack` → install offline → `tsc --strict`) termasuk alur cache dan simulasi
+    reload: OK.
+  - Bundle ±115 KiB min+gzip.
+- Pengukuran (Node 24, sekali jalan): `openEnvelope` 4,06 ms/field vs `openCacheChunk` 2,3 ms per
+  500 baris. Dicatat di `docs/core_crypto.md`.
+- Session ala 1Password: tidak ada kode library; panduan FE ada di docs. FE (`Uangku-FE`) belum
+  dikerjakan.
 
-- **Diagnosis akar masalah, dua lapis, keduanya terverifikasi dari log CI.**
+## Done (terverifikasi)
 
-  Probe `bac5589` (`standalone = true`): ke-15 `SecItem*` balik `-25291 errSecNotAvailable` —
-  termasuk kontrol account-scoped P01/P08 dan `SecItemAdd` biasa. Sebabnya dibongkar dari bytecode
-  KGP 2.3.0: `KotlinNativeSimulatorTest.standalone` ber-`convention(true)` dan membangun
-  `xcrun simctl spawn --standalone <device> test.kexe`; proses tak di-bootstrap ke launchd ⇒
-  `securityd` tak terjangkau.
-
-  Probe `c68e2df` (`standalone = false` + simulator di-boot): ke-15 panggilan berubah jadi
-  **`-34018 errSecMissingEntitlement`**. Ini bukan salah satu dari dua cabang yang diprediksi
-  handoff sebelumnya (`0` atau tetap `-25291`), dan bacanya dua bagian:
-  1. `standalone = false` **bekerja** — `-34018` hanya bisa datang dari `securityd` yang benar-benar
-     memeriksa entitlement pemanggil, jadi prosesnya sekarang sampai ke sana.
-  2. Penghalang sisanya **entitlement**: `bundleIdentifier=null`, `test.kexe` Mach-O telanjang tanpa
-     `application-identifier`. Seeding dengan dan tanpa `kSecAttrAccessible` gagal identik ⇒ juga
-     bukan soal atribut query.
-
-  ⇒ Harness XCTest wajib. Tidak ada konfigurasi Gradle yang bisa menggantikannya.
-
-- **Diagnosis lama ("account-scoped jalan, account-less tidak") batal** — artefak pelaporan:
-  exception dari `@AfterTest` menimpa exception asli body test, jadi `get_absent_key_is_null` yang
-  sebenarnya melempar `ReadFailure` dilaporkan `DeleteFailure`. Lima commit mengejar pola yang tidak
-  pernah ada.
-
-### Landing di `c68e2df`
-
-- `iosMain/.../storage/KeychainSecureStorage.kt` ditulis ulang — `matchingAccounts()` dan
-  `logOsStatusDiagnostic()` dihapus, `clear()` kembali ke satu `SecItemDelete`, `baseQuery()` dipecah
-  jadi `serviceQuery()` + `accountQuery()`, `errSecNotAvailable` dipetakan ke
-  `SecureStorageException.NotAvailable` lewat `failureFor()`.
-- `iosTest/.../KeychainSecureStorageTest.kt` dihapus (diimplementasi ulang sebagai XCTest di Step 2).
-- `libs/core_crypto/build.gradle.kts` — `standalone.set(false)` + `device.set("booted")`.
-- `.github/workflows/core-crypto-tests.yml` — step "Boot an iOS simulator" di job `ios-test`.
-- `androidDeviceTest/.../AndroidKeystoreSecureStorageTest.kt` — `tearDown()` jadi non-throwing.
-
-### Di working tree, belum di-commit
-
-- **`iosTest/.../KeychainQueryProbeTest.kt` dihapus.** Sudah menjawab pertanyaannya, dan ia **tidak
-  punya assertion sama sekali** — lulus tanpa syarat, termasuk saat ke-15 panggilannya gagal. Source
-  set `iosTest` ikut kosong dan hilang.
-- **`KeychainSecureStorage.kt` KDoc kelas dikoreksi.** Sebelumnya mengklaim setiap `SecItem*` balik
-  `errSecNotAvailable` karena tidak di-bootstrap ke launchd — sudah tidak benar. Sekarang: launchd
-  beres, entitlement yang tidak. KDoc `failureFor()` dapat paragraf kenapa `-34018` sengaja **tidak**
-  dapat tipe exception sendiri (kondisi harness, tak pernah terlihat aplikasi sungguhan; menambah
-  tipe = memperlebar API surface untuk state yang tak bisa dicapai consumer).
-- **Komentar `standalone` di `build.gradle.kts`** tidak lagi mengklaim `-25291` sebagai sebab akhir;
-  sekarang menyebut alasan ke depan + catatan eksplisit bahwa ini **tidak** memberi akses Keychain.
-- **`plan.md`** — status Step 1 jadi selesai, hasil probe `c68e2df` masuk sebagai fakta di §1,
-  Step 1c/Step 3/Step 4/§3/§4 disinkronkan.
+- `libs/core_crypto/build.gradle.kts`: target `js(IR)` (browser + nodejs/mocha 120s, library, `.d.ts`,
+  ES modules, package `@uangku/core-crypto@0.0.1-snapshot.0`); grup hierarchy `mobile` (android + ios);
+  Koin dipindah dari `commonMain` ke `mobileMain`; pin `kotlin-stdlib`/`kotlin-dom-api-compat`/`kotlin-test`
+  di konfigurasi `js*` ke versi compiler (lihat Decisions).
+- `git mv` `di/cryptoModule.kt` + `di/secureStorageModule.kt` → `src/mobileMain/...` (package sama).
+- `src/jsMain/.../text/TextNormalizer.js.kt`; `src/jsMain/.../web/` — `UangkuCrypto.kt`,
+  `WebHandles.kt`, `WebResults.kt`, `UangkuCryptoError.kt`.
+- `src/jsTest/.../web/UangkuCryptoTest.kt` (6 test).
+- `docs/core_crypto.md` bagian "Web (Kotlin/JS)", `README.md` tabel modul.
+- Hasil: `jsNodeTest` 69/69 (termasuk `KeyDerivationVectorTest` Set A–E @600k), `testAndroidHostTest`
+  63/63, `compileMobileMainKotlinMetadata` + `compileIosMainKotlinMetadata` + `compileAndroidMain` OK.
+  Module metadata publikasi: varian android/ios masih `api` Koin, varian js tanpa Koin.
+- `jsBrowserProductionLibraryDistribution` → `npm pack` → `npm install --offline` ke proyek scratch →
+  `tsc --strict` OK → flow register/login/envelope + `INTEGRITY_CHECK_FAILURE` jalan via import nama paket.
 
 ## Not done
 
-- **Step 2 — harness XCTest** (`composeApp` export `core_crypto`, target `CoreCryptoTests` + shared
-  scheme di `iosApp.xcodeproj`, test Swift, job CI `ios-keychain-test`). Belum disentuh. Sampai ini
-  jalan, **`KeychainSecureStorage` nol coverage CI** — dan itu sekarang tercatat jujur, bukan
-  tertutup test yang selalu hijau.
-- **Step 4 — tiga warning `This cast can never succeed`** (`KeychainSecureStorage.kt:65`, `:138`,
-  `text/TextNormalizer.ios.kt:7`). Prioritas turun: probe `c68e2df` mengeksekusi cast identik di
-  `:141`/`:201` dan lolos sampai menghasilkan OSStatus ⇒ **false-positive**, jadi ini kosmetik
-  (bungkam warning), bukan perbaikan bug seperti yang diduga dari `9ce84d5`.
-- **Apakah `ios-test` termasuk required check** di branch protection — belum diperiksa, butuh akses
-  setelan repo GitHub. Kalau tidak wajib, hijau/merahnya tidak menahan merge sama sekali.
+- `SecureStorage` web: sengaja tidak dibuat. Phase 1 memilih session ala 1Password (hanya Secret Key
+  yang disimpan FE). Persistensi ala Proton ditunda.
+- Integrasi FE (`Uangku-FE`) dan migrasi SQLCipher Android ke `LocalCacheKeyring`: di luar scope.
+- `openEnvelope` meng-import ulang PEM private key di setiap panggilan (`RsaOaepCryptor.decrypt`).
+  Kemungkinan besar ini penyumbang terbesar 4 ms/field. Belum diprofil dan belum dioptimasi.
+- `jsBrowserTest` tidak dijalankan (tidak ada Chrome di WSL).
+- iOS link/test tidak bisa di Linux; hanya kompilasi metadata `iosMain`.
+- Tidak publish npm, workflow `.github` tidak disentuh.
 
 ## State of the tree
 
-- **JVM host:** hijau, diverifikasi lokal barusan — `./gradlew :libs:core_crypto:testAndroidHostTest
-  --rerun` ⇒ `BUILD SUCCESSFUL`, **63 test, 0 failure, 0 error**.
-- **Konfigurasi Gradle:** diverifikasi lokal — `./gradlew :libs:core_crypto:tasks --group=verification`
-  sukses setelah komentar `standalone` diedit.
-- **iOS:** run `c68e2df` hijau di CI — `BUILD SUCCESSFUL in 12m 44s`, 64 test, 0 failure, 0 skipped.
-  Setelah probe dihapus, run berikutnya harus **63** test dan **tidak ada baris `KC-PROBE`** di log.
-  Kalau bukan 63, ada test lain yang ikut terbawa hilang. Tidak ada baris Kotlin iOS yang berubah di
-  working tree ini — hanya KDoc — jadi type-check `konanc` tidak dijalankan ulang.
-- **Android instrumented:** tidak tersentuh sejak `c68e2df`.
+Build hijau untuk Android + JS + metadata iOS. Tidak ada yang rusak yang diketahui.
 
 ## Decisions made
 
-1. **Probe dihapus sekarang, tidak menunggu Step 2 hijau** (`plan.md` menaruhnya di Step 3). Test
-   tanpa assertion selalu hijau; menahannya sampai Step 2 selesai berarti berminggu-minggu CI hijau
-   yang artinya lebih kecil dari yang terlihat. Ia sudah menjawab pertanyaannya — jawabannya sekarang
-   tersimpan di `plan.md`, bukan di test yang harus dijalankan ulang untuk dibaca.
-2. **`standalone = false` + boot simulator dipertahankan**, bukan di-revert. Fact-check membuktikan
-   ia memperbaiki keterjangkauan `securityd` (`-25291` → `-34018`); itu konfigurasi test yang benar
-   terlepas dari Step 2. Bukan cargo-cult.
-3. **Tidak ada tipe exception baru untuk `-34018`.** Lihat KDoc `failureFor()`.
-4. **Harness XCTest tetap jalur yang dipilih, bukan trik `codesign`** atas `test.kexe` dengan
-   entitlements plist. Sekalipun berhasil, ia menguji `KeychainSecureStorage` di bawah konfigurasi
-   entitlement yang tidak pernah dikirim ke produksi. Keystore/Keychain adalah integration test —
-   nilainya justru dari dijalankan di konteks proses yang sama dengan produksi, persis seperti
-   `connectedAndroidDeviceTest` Android yang sudah jalan.
+- **Pin stdlib JS ke 2.3.0.** `cryptography-kotlin` 0.6.0 menarik stdlib 2.3.20; compiler 2.3.0 crash di
+  linker JS IR. Alternatif (naikkan Kotlin repo ke 2.3.20) menyentuh semua modul — di luar scope.
+- `DefaultAccountCrypto` dibangun `(Pbkdf2HkdfKeyDerivationEngine, RsaOaepCryptor, AesGcmCipher)` —
+  urutan konstruktor sebenarnya; `HybridEnvelopeCryptor` terpisah untuk envelope.
+- `prepareLogin` mengembalikan `LoginStart { authKey, preparation }` karena handle tidak boleh punya
+  field publik tapi authKey harus dikirim ke server.
+- `completeLogin` menyalin unlockKey ke session lalu selalu menghancurkan `LoginPreparation` (single-use;
+  tanpa salinan, destroy preparation akan menolkan session karena objek core berbagi `SecretBytes`).
+- `generateSecretKey()` juga `Promise<string>` (konsisten "semua method Promise").
+- Default 600k diekspos sebagai `crypto.defaultKdfIterations`, bukan top-level export (ESM Kotlin/JS
+  mengekspor top-level val sebagai `{ get() }`).
 
 ## Next action
 
-**`plan.md` Step 2a:** ekspor `core_crypto` lewat framework `ComposeApp` yang sudah ada —
-`api(projects.libs.coreCrypto)` di `composeApp/build.gradle.kts` `commonMain` plus
-`export(projects.libs.coreCrypto)` di blok `binaries.framework`. Ini memakai ulang build phase
-`"Compile Kotlin Framework"` yang sudah ada di `iosApp.xcodeproj`, jadi tidak ada mesin baru.
-
-Regresi yang harus dicek di step itu: `:composeApp:assembleDebug` dan `:androidApp` masih build —
-satu-satunya bagian Step 2 yang menyentuh Android.
+User me-review diff, lalu commit (belum diminta). Setelah itu, integrasi FE mengikuti
+`docs/core_crypto.md` § "Cache lokal terenkripsi".

@@ -8,4 +8,11 @@ package com.oratakashi.uangku.core.libs.core_crypto.kdf
 internal object KdfConstants {
     const val INFO_SECRET_KEY = "uangku-secretkey-v1"
     const val INFO_AUTH = "uangku-auth-v1"
+
+    /**
+     * Device-local only — NOT part of the backend contract. Derives the key that wraps the local
+     * cache key ([com.oratakashi.uangku.core.libs.core_crypto.cache.LocalCacheKeyring]); the
+     * distinct label keeps it independent of the authKey derived from the same unlockKey.
+     */
+    const val INFO_LOCAL_CACHE_WRAP = "uangku-local-cache-wrap-v1"
 }
