@@ -67,12 +67,35 @@ kotlin {
         binaries.library()
         generateTypeScriptDefinitions()
         useEsModules()
-        // npm semver form of VERSION_NAME: 0.0.1-SNAPSHOT -> 0.0.1-snapshot.0. Resolved to a plain
-        // String here so the packageJson action captures no Project (configuration cache).
-        val npmVersion = providers.gradleProperty("VERSION_NAME").get().replace("-SNAPSHOT", "-snapshot.0")
+        // npm semver form of VERSION_NAME: 0.0.1-SNAPSHOT -> 0.0.1-snapshot.0. CI overrides it with
+        // -PNPM_VERSION (npm never accepts the same version twice, so every snapshot publish needs a
+        // unique suffix). Resolved to plain Strings here so the packageJson action captures no
+        // Project (configuration cache).
+        val npmVersion = providers.gradleProperty("NPM_VERSION").orNull
+            ?: providers.gradleProperty("VERSION_NAME").get().replace("-SNAPSHOT", "-snapshot.0")
+        val repoUrl = providers.gradleProperty("POM_URL").get()
         compilations["main"].packageJson {
             name = "@uangku/core-crypto"
             version = npmVersion
+            customField("description", "Uangku 2SKD crypto toolkit (Kotlin/JS over WebCrypto)")
+            customField("license", "MIT")
+            customField("type", "module")
+            // npm trusted publishing (OIDC) rejects the publish unless this matches the GitHub repo.
+            customField(
+                "repository",
+                mapOf("type" to "git", "url" to "git+$repoUrl.git", "directory" to "libs/core_crypto"),
+            )
+            customField(
+                "exports",
+                mapOf(
+                    "." to mapOf(
+                        "types" to "./uangku-core-crypto.d.mts",
+                        "import" to "./uangku-core-crypto.mjs",
+                    ),
+                ),
+            )
+            // Scoped packages default to restricted (paid); publish as public.
+            customField("publishConfig", mapOf("access" to "public"))
         }
     }
 

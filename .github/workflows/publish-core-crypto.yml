@@ -1,0 +1,94 @@
+# Publishes @uangku/core-crypto (Kotlin/JS build of libs/core_crypto) to npmjs.
+#
+# Auth is npm Trusted Publishing (OIDC): no NPM_TOKEN secret. The trusted publisher on npmjs.com
+# must name exactly this file (publish-core-crypto.yml) with "npm publish" allowed.
+#
+#   snapshot: every push to `dev` touching core_crypto -> <base>-snapshot.<run>.<attempt>, dist-tag `snapshot`
+#   release:  push a tag `core-crypto-v<semver>` (e.g. core-crypto-v0.1.0)   -> <semver>, dist-tag `latest`
+name: Publish Core Crypto (npm)
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'libs/core_crypto/**'
+      - 'gradle/libs.versions.toml'
+      - '.github/workflows/publish-core-crypto.yml'
+    tags:
+      - 'core-crypto-v*'
+
+permissions:
+  contents: read
+  id-token: write # npm trusted publishing (OIDC) + provenance
+
+concurrency:
+  group: publish-core-crypto-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest # trusted publishing needs a GitHub-hosted runner
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Check npm supports trusted publishing (>= 11.5.1)
+        run: |
+          v=$(npm --version)
+          echo "npm $v"
+          if [ "$(printf '%s\n' 11.5.1 "$v" | sort -V | head -n1)" != "11.5.1" ]; then
+            echo "::error::npm $v is too old for trusted publishing"; exit 1
+          fi
+
+      - name: Resolve npm version and dist-tag
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/core-crypto-v* ]]; then
+            version="${GITHUB_REF#refs/tags/core-crypto-v}"
+            if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Release tag must be core-crypto-v<major>.<minor>.<patch>, got '$version'"; exit 1
+            fi
+            tag=latest
+          else
+            base=$(grep -E '^VERSION_NAME=' gradle.properties | cut -d= -f2 | sed 's/-SNAPSHOT$//')
+            version="${base}-snapshot.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+            tag=snapshot
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Publishing @uangku/core-crypto@$version with dist-tag '$tag'"
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Test (Node) and build npm package
+        run: >
+          ./gradlew
+          :libs:core_crypto:jsNodeTest
+          :libs:core_crypto:jsBrowserProductionLibraryDistribution
+          -PNPM_VERSION=${{ steps.ver.outputs.version }}
+          --no-daemon --stacktrace
+
+      - name: Show package contents
+        working-directory: libs/core_crypto/build/dist/js/productionLibrary
+        run: |
+          cat package.json
+          npm pack --dry-run
+
+      - name: Publish
+        working-directory: libs/core_crypto/build/dist/js/productionLibrary
+        run: npm publish --access public --tag ${{ steps.ver.outputs.tag }}
