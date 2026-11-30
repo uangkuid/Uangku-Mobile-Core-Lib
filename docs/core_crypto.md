@@ -87,7 +87,7 @@ template). Package & import tidak berubah, dan artefak Android/iOS tetap membawa
 Target `js(IR)` (ES module + `.d.mts`) dari kode `commonMain` yang **sama** dengan mobile, di atas
 WebCrypto browser. Bukan wasmJs: `@JsExport` di wasmJs tidak bisa mengekspor class.
 
-**Build & pasang (lokal, belum dipublish ke registry npm):**
+**Build & pasang lokal:**
 
 ```bash
 ./gradlew :libs:core_crypto:jsBrowserProductionLibraryDistribution
@@ -97,9 +97,34 @@ cd libs/core_crypto/build/dist/js/productionLibrary && npm pack   # → uangku-c
 ```
 
 Di FE: `npm install /path/ke/uangku-core-crypto-0.0.1-snapshot.0.tgz` (atau `"file:..."` ke folder
-`productionLibrary`). Versi npm diturunkan dari `VERSION_NAME` (`-SNAPSHOT` → `-snapshot.0`). Ukuran
+`productionLibrary`). Versi npm diturunkan dari `VERSION_NAME` (`-SNAPSHOT` → `-snapshot.0`), atau
+di-override dengan `-PNPM_VERSION=<versi>`. Ukuran
 setelah di-bundle (webpack production): ±414 KiB min, **±115 KiB min+gzip** — sebagian besar stdlib
 Kotlin + kotlinx-serialization + coroutines; kode crypto-nya sendiri kecil.
+
+**Publish ke npmjs** — workflow [`publish-core-crypto.yml`](../.github/workflows/publish-core-crypto.yml),
+auth lewat npm Trusted Publishing (OIDC), tanpa token:
+
+| Jenis    | Pemicu                                         | Versi                                  | dist-tag   |
+|----------|------------------------------------------------|----------------------------------------|------------|
+| Snapshot | push ke `dev` yang menyentuh `libs/core_crypto` | `<VERSION_NAME tanpa -SNAPSHOT>-snapshot.<run>.<attempt>` | `snapshot` |
+| Release  | push tag `core-crypto-v<x.y.z>`                 | `x.y.z`                                | `latest`   |
+
+FE memasang snapshot dengan `npm i @uangku/core-crypto@snapshot`, rilis dengan `npm i @uangku/core-crypto`.
+Versi yang sudah dipublish tidak bisa dipakai ulang, jadi naikkan versi sebelum membuat tag rilis.
+
+Setup sekali di npmjs.com (Trusted Publisher hanya bisa diatur untuk paket yang sudah ada):
+
+1. Publish pertama manual: `npm login`, build seperti di atas, lalu dari folder `productionLibrary`
+   jalankan `npm publish --access public --tag snapshot`.
+2. Halaman paket → **Settings** → **Trusted Publisher** → **GitHub Actions**: organization `uangkuid`,
+   repository `Uangku-Mobile-Core-Lib`, workflow filename `publish-core-crypto.yml`, centang
+   **npm publish** di Allowed actions (default-nya hanya staged publish).
+3. Jalankan workflow dalam **2 hari** (konfigurasi kedaluwarsa kalau belum pernah dipakai).
+4. Opsional: **Settings → Publishing access** → "Require two-factor authentication and disallow tokens".
+
+`repository.url` di `package.json` harus persis repo GitHub ini, kalau tidak publish OIDC ditolak; nilainya
+diambil dari `POM_URL`.
 
 **Pemakaian TypeScript:**
 
