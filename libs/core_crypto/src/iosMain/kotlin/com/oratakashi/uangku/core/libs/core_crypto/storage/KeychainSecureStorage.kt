@@ -26,6 +26,8 @@ import platform.Foundation.dataUsingEncoding
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
+import platform.Security.SecItemUpdate
+import platform.Security.errSecDuplicateItem
 import platform.Security.errSecItemNotFound
 import platform.Security.errSecNotAvailable
 import platform.Security.errSecSuccess
@@ -67,14 +69,23 @@ class KeychainSecureStorage(
     override suspend fun put(key: String, value: String) = withContext(Dispatchers.Default) {
         val data = (value as NSString).dataUsingEncoding(NSUTF8StringEncoding)
             ?: throw SecureStorageException.WriteFailure()
-        deleteItem(key) // upsert: remove any existing, then add
+        // Upsert without a delete first: if the write fails, the previous value is still there.
         val status = memScoped {
             val query = accountQuery(key)
             CFDictionaryAddValue(query, kSecValueData, CFBridgingRetain(data))
             // Readable only while the device is unlocked, never synced to iCloud Keychain and never
             // restored onto another device from a backup.
             CFDictionaryAddValue(query, kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
-            SecItemAdd(query, null)
+            val added = SecItemAdd(query, null)
+            if (added != errSecDuplicateItem) return@memScoped added
+
+            val update = CFDictionaryCreateMutable(
+                null, 0, kCFTypeDictionaryKeyCallBacks.ptr, kCFTypeDictionaryValueCallBacks.ptr,
+            )
+            CFDictionaryAddValue(update, kSecValueData, CFBridgingRetain(data))
+            // Also re-applies the accessibility class to an item written by an older version.
+            CFDictionaryAddValue(update, kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
+            SecItemUpdate(accountQuery(key), update)
         }
         if (status != errSecSuccess) throw failureFor(status, SecureStorageException.WriteFailure())
     }

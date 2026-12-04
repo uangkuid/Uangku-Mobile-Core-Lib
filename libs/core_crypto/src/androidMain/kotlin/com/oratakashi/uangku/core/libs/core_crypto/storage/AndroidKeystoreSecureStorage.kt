@@ -10,6 +10,7 @@ import com.oratakashi.uangku.core.libs.core_crypto.exception.SecureStorageExcept
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -30,6 +31,14 @@ import javax.crypto.spec.GCMParameterSpec
  *   stolen, locked phone cannot read stored values. Off by default because it breaks background
  *   work that reads tokens while the screen is locked; turn it on for an instance holding only
  *   foreground secrets (e.g. one that caches unlock material).
+ *
+ *   **Android 12–14 (API 31–34) caveats**, fixed by the platform in Android 15: generating the key
+ *   fails (the first [put] throws `WriteFailure`) when the device has no secure lock screen, and
+ *   removing the lock screen deletes the key. This class does not silently drop the protection.
+ *   After such a deletion the next [put] creates a new key, and [get] of a value written under
+ *   the old key throws `ReadFailure`: those values are gone. Only store material that can be
+ *   recovered elsewhere (e.g. re-derived by logging in again) in an instance with this option,
+ *   and on `ReadFailure` [remove] the entry and re-provision it.
  *
  * @since 17 July 2026
  */
@@ -104,12 +113,18 @@ class AndroidKeystoreSecureStorage(
 
         val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
         if (preferStrongBox && modern) {
-            try {
-                return generateKey(strongBox = true)
+            val strongBoxKey = try {
+                generateKey(strongBox = true)
             } catch (_: StrongBoxUnavailableException) {
-                // No secure element on this device: the TEE-backed key below is the best available.
+                null // No secure element on this device.
+            } catch (_: ProviderException) {
+                null // The secure element exists but failed to generate (seen on API 28-29 devices).
             }
+            if (strongBoxKey != null) return strongBoxKey
+            // Clear anything a failed StrongBox attempt may have left under the alias.
+            KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(keyAlias)
         }
+        // Outside the catch: a failure of the regular TEE key is a real error and propagates.
         return generateKey(strongBox = false)
     }
 

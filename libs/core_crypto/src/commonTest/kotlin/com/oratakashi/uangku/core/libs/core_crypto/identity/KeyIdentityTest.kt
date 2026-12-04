@@ -46,17 +46,42 @@ class KeyIdentityTest {
     @Test
     fun the_signing_key_is_part_of_the_fingerprint() = runTest {
         val key = rsa.generateKeyPair().publicKeyBase64
-        assertNotEquals(KeyFingerprint.of(key), KeyFingerprint.of(key, ByteArray(32) { 1 }))
+        // Changed with the contract: the signing key is now parsed, so it has to be a real P-256 SPKI.
+        val signKey = EncodingUtils.decodeBase64(KdfVectors.setFSignPublicKeyB64)
+        assertNotEquals(KeyFingerprint.of(key), KeyFingerprint.of(key, signKey))
     }
 
-    /** Pins the digest layout, so every client (and a future server helper) computes the same value. */
+    @Test
+    fun a_malformed_signing_key_is_rejected() = runTest {
+        val key = rsa.generateKeyPair().publicKeyBase64
+        assertFailsWith<CryptoException.DecryptionFailure> { KeyFingerprint.of(key, ByteArray(32) { 1 }) }
+    }
+
+    /**
+     * Pins the digest layout with literal values computed independently in PHP (SHA-512 over the
+     * documented input), so every client computes the same value.
+     */
     @Test
     fun the_fingerprint_of_a_fixed_key_is_stable() = runTest {
         val fingerprint = KeyFingerprint.of(KdfVectors.setDPublicKeyB64)
         assertEquals(64, fingerprint.bytes.size)
-        assertTrue(Regex("""^(\d{5} ){11}\d{5}$""").matches(fingerprint.safetyNumber), fingerprint.safetyNumber)
+        assertEquals(
+            "uangku-fp-v1:eO+G96tfq6D7gO8NyLZ74vAMzn02i/bRBrD42Y4+GUNzMEeCfR2BJmO1g9xnzFMtMTqx3FfLWNvUwYKQIo5/BA==",
+            fingerprint.qrPayload,
+        )
+        assertEquals("75371 47200 41467 80029 42374 51390 04871 34086 80039 99034 52600 89488", fingerprint.safetyNumber)
         assertEquals(fingerprint, KeyFingerprint.fromQrPayload(fingerprint.qrPayload))
         assertEquals(fingerprint, KeyFingerprint.fromBytes(fingerprint.bytes))
+
+        val withSign = KeyFingerprint.of(
+            KdfVectors.setDPublicKeyB64,
+            EncodingUtils.decodeBase64(KdfVectors.setFSignPublicKeyB64),
+        )
+        assertEquals(
+            "uangku-fp-v1:yvxXZRBQfI+mOO51H9Mtt9Qrwvn+FmSqhqmzUJWyqnR75/3zMCXTMvN/emKB2wfLHXkS+dX5u+uQtB3MOvPn1w==",
+            withSign.qrPayload,
+        )
+        assertEquals("79728 72664 36397 52921 89190 75890 17693 38194 79969 89689 61211 37772", withSign.safetyNumber)
     }
 
     @Test
@@ -106,6 +131,33 @@ class KeyIdentityTest {
         assertEquals("unverified", assertFailsWith<CryptoException.UntrustedKey> { pins.requireVerified("u", swapped) }.reason)
         pins.markVerified("u", swapped)
         pins.requireVerified("u", swapped)
+    }
+
+    @Test
+    fun a_verification_never_replaces_a_different_pinned_key() = runTest {
+        val pins = KeyPinStore(InMemorySecureStorage())
+        val pinned = KeyFingerprint.of(rsa.generateKeyPair().publicKeyBase64)
+        val other = KeyFingerprint.of(rsa.generateKeyPair().publicKeyBase64)
+
+        assertEquals(KeyTrust.Unverified, pins.check("u", pinned))
+        assertEquals("changed", assertFailsWith<CryptoException.UntrustedKey> { pins.markVerified("u", other) }.reason)
+        assertEquals(KeyTrust.Unverified, pins.check("u", pinned))
+        assertEquals(KeyTrust.Changed, pins.check("u", other))
+
+        // Acknowledging the change first makes the new key verifiable.
+        pins.acceptChange("u", other)
+        pins.markVerified("u", other)
+        assertEquals(KeyTrust.Verified, pins.check("u", other))
+    }
+
+    @Test
+    fun accepting_the_already_pinned_key_keeps_it_verified() = runTest {
+        val pins = KeyPinStore(InMemorySecureStorage())
+        val key = KeyFingerprint.of(rsa.generateKeyPair().publicKeyBase64)
+
+        pins.markVerified("u", key)
+        pins.acceptChange("u", key)
+        assertEquals(KeyTrust.Verified, pins.check("u", key))
     }
 
     @Test

@@ -1,8 +1,11 @@
 package com.oratakashi.uangku.core.libs.core_crypto.identity
 
+import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.ecdsaProvider
 import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
 import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
 import dev.whyoleg.cryptography.CryptographyProvider
+import dev.whyoleg.cryptography.algorithms.EC
+import dev.whyoleg.cryptography.algorithms.ECDSA
 import dev.whyoleg.cryptography.algorithms.RSA
 import dev.whyoleg.cryptography.algorithms.SHA256
 import dev.whyoleg.cryptography.algorithms.SHA512
@@ -62,7 +65,11 @@ class KeyFingerprint private constructor(private val digest: ByteArray) {
          * Fingerprint of [encPublicKeyBase64] (`base64(PEM SPKI)`, the server's `public_key`)
          * and the signing public key [signPublicKey] as SPKI DER (base64-decoded `sign_public_key`).
          *
-         * @throws CryptoException.DecryptionFailure if the RSA key cannot be parsed.
+         * An empty [signPublicKey] means "no signing key" (only for keys that predate one).
+         *
+         * @throws CryptoException.DecryptionFailure if the RSA key, or a non-empty [signPublicKey],
+         *   is not a parseable key (the signing key must be a P-256 SPKI DER), so a fingerprint is
+         *   never shown, and then marked verified, for something that is not a key.
          */
         suspend fun of(
             encPublicKeyBase64: String,
@@ -76,6 +83,14 @@ class KeyFingerprint private constructor(private val digest: ByteArray) {
                     .encodeToByteArray(RSA.PublicKey.Format.DER)
             } catch (e: Throwable) {
                 throw CryptoException.DecryptionFailure(e)
+            }
+            if (signPublicKey.isNotEmpty()) {
+                try {
+                    ecdsaProvider().get(ECDSA).publicKeyDecoder(EC.Curve.P256)
+                        .decodeFromByteArray(EC.PublicKey.Format.DER, signPublicKey)
+                } catch (e: Throwable) {
+                    throw CryptoException.DecryptionFailure(e)
+                }
             }
 
             val input = DOMAIN.encodeToByteArray() + byteArrayOf(0) +

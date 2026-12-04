@@ -4,6 +4,8 @@ import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
 import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
 import com.oratakashi.uangku.core.libs.core_crypto.storage.SecureStorage
 import com.oratakashi.uangku.core.libs.core_crypto.storage.SecureStorageKey
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** How far another user's key may be trusted. */
 enum class KeyTrust {
@@ -27,6 +29,9 @@ enum class KeyTrust {
  * Wrapping the family private key for someone is the dangerous step: call [requireVerified]
  * right before it. Encrypting data for a key whose trust is [KeyTrust.Changed] is refused.
  *
+ * Every operation reads, decides and writes under one process-wide lock (shared by all instances),
+ * so a first-use [check] can never overwrite a pin that [markVerified] stored in between.
+ *
  * @since 3 December 2026
  */
 class KeyPinStore(private val storage: SecureStorage) {
@@ -36,27 +41,33 @@ class KeyPinStore(private val storage: SecureStorage) {
      * pinned as [KeyTrust.Unverified]; a later, different one is reported as [KeyTrust.Changed]
      * and does NOT replace the pin.
      */
-    suspend fun check(userId: String, fingerprint: KeyFingerprint): KeyTrust {
-        val pinned = read(userId)
-        if (pinned == null) {
-            write(userId, KeyTrust.Unverified, fingerprint)
-            return KeyTrust.Unverified
-        }
-        return if (pinned.second == fingerprint) pinned.first else KeyTrust.Changed
+    suspend fun check(userId: String, fingerprint: KeyFingerprint): KeyTrust = lock.withLock {
+        checkLocked(userId, fingerprint)
     }
 
-    /** Records that the user compared [fingerprint] with [userId] out of band and it matched. */
-    suspend fun markVerified(userId: String, fingerprint: KeyFingerprint) {
+    /**
+     * Records that the user compared [fingerprint] with [userId] out of band and it matched.
+     *
+     * Only for the fingerprint that is pinned (or the first one, if nothing is pinned): a
+     * different pinned key must be acknowledged with [acceptChange] first, so a verification made
+     * for an older key can never replace a newer pin.
+     *
+     * @throws CryptoException.UntrustedKey with reason `changed` if another fingerprint is pinned.
+     */
+    suspend fun markVerified(userId: String, fingerprint: KeyFingerprint) = lock.withLock {
+        val pinned = read(userId)
+        if (pinned != null && pinned.second != fingerprint) throw CryptoException.UntrustedKey("changed")
         write(userId, KeyTrust.Verified, fingerprint)
     }
 
     /**
      * Replaces the pin with [fingerprint] as [KeyTrust.Unverified], after the user acknowledged a
      * [KeyTrust.Changed] key (e.g. the other person said they reset their password). It still has
-     * to be verified before [requireVerified] passes.
+     * to be verified before [requireVerified] passes. Acknowledging the key that is already pinned
+     * changes nothing (a verified pin stays verified).
      */
-    suspend fun acceptChange(userId: String, fingerprint: KeyFingerprint) {
-        write(userId, KeyTrust.Unverified, fingerprint)
+    suspend fun acceptChange(userId: String, fingerprint: KeyFingerprint) = lock.withLock {
+        if (read(userId)?.second != fingerprint) write(userId, KeyTrust.Unverified, fingerprint)
     }
 
     /**
@@ -64,7 +75,8 @@ class KeyPinStore(private val storage: SecureStorage) {
      * @throws CryptoException.UntrustedKey with reason `unverified` or `changed`.
      */
     suspend fun requireVerified(userId: String, fingerprint: KeyFingerprint) {
-        when (check(userId, fingerprint)) {
+        val trust = lock.withLock { checkLocked(userId, fingerprint) }
+        when (trust) {
             KeyTrust.Verified -> Unit
             KeyTrust.Unverified -> throw CryptoException.UntrustedKey("unverified")
             KeyTrust.Changed -> throw CryptoException.UntrustedKey("changed")
@@ -72,8 +84,17 @@ class KeyPinStore(private val storage: SecureStorage) {
     }
 
     /** Forgets the pin for [userId] (e.g. they left the family). */
-    suspend fun forget(userId: String) {
+    suspend fun forget(userId: String) = lock.withLock {
         storage.remove(key(userId))
+    }
+
+    private suspend fun checkLocked(userId: String, fingerprint: KeyFingerprint): KeyTrust {
+        val pinned = read(userId)
+        if (pinned == null) {
+            write(userId, KeyTrust.Unverified, fingerprint)
+            return KeyTrust.Unverified
+        }
+        return if (pinned.second == fingerprint) pinned.first else KeyTrust.Changed
     }
 
     private suspend fun read(userId: String): Pair<KeyTrust, KeyFingerprint>? {
@@ -92,5 +113,8 @@ class KeyPinStore(private val storage: SecureStorage) {
 
     private companion object {
         const val SEPARATOR = ":"
+
+        /** Process-wide: pins are few and rarely written, so one lock for every user is enough. */
+        val lock = Mutex()
     }
 }
