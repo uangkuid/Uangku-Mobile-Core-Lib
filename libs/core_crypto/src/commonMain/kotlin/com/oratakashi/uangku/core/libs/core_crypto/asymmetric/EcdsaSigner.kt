@@ -27,7 +27,7 @@ class SigningKeyPairMaterial(val publicKeyBase64: String, val privateKeyDer: Sec
  * @since 3 December 2026
  */
 class EcdsaSigner(
-    private val provider: CryptographyProvider = CryptographyProvider.Default,
+    private val provider: CryptographyProvider = ecdsaProvider(),
 ) {
 
     suspend fun generateKeyPair(): SigningKeyPairMaterial = withContext(Dispatchers.Default) {
