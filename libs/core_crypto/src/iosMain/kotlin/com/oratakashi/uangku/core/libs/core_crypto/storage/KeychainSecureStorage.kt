@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import platform.CoreFoundation.CFDictionaryAddValue
 import platform.CoreFoundation.CFDictionaryCreateMutable
+import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFTypeRefVar
 import platform.CoreFoundation.kCFBooleanTrue
 import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
@@ -70,22 +71,37 @@ class KeychainSecureStorage(
         val data = (value as NSString).dataUsingEncoding(NSUTF8StringEncoding)
             ?: throw SecureStorageException.WriteFailure()
         // Upsert without a delete first: if the write fails, the previous value is still there.
-        val status = memScoped {
+        // The dictionaries retain what is added to them, so every reference created or retained
+        // here is released in `finally`, on success and failure alike.
+        val dataRef = CFBridgingRetain(data)
+        val status = try {
             val query = accountQuery(key)
-            CFDictionaryAddValue(query, kSecValueData, CFBridgingRetain(data))
-            // Readable only while the device is unlocked, never synced to iCloud Keychain and never
-            // restored onto another device from a backup.
-            CFDictionaryAddValue(query, kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
-            val added = SecItemAdd(query, null)
-            if (added != errSecDuplicateItem) return@memScoped added
-
-            val update = CFDictionaryCreateMutable(
-                null, 0, kCFTypeDictionaryKeyCallBacks.ptr, kCFTypeDictionaryValueCallBacks.ptr,
-            )
-            CFDictionaryAddValue(update, kSecValueData, CFBridgingRetain(data))
-            // Also re-applies the accessibility class to an item written by an older version.
-            CFDictionaryAddValue(update, kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
-            SecItemUpdate(accountQuery(key), update)
+            try {
+                CFDictionaryAddValue(query, kSecValueData, dataRef)
+                // Readable only while the device is unlocked, never synced to iCloud Keychain and
+                // never restored onto another device from a backup.
+                CFDictionaryAddValue(query, kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
+                SecItemAdd(query, null)
+            } finally {
+                CFRelease(query)
+            }.let { added ->
+                if (added != errSecDuplicateItem) return@let added
+                val match = accountQuery(key)
+                val update = CFDictionaryCreateMutable(
+                    null, 0, kCFTypeDictionaryKeyCallBacks.ptr, kCFTypeDictionaryValueCallBacks.ptr,
+                )
+                try {
+                    CFDictionaryAddValue(update, kSecValueData, dataRef)
+                    // Also re-applies the accessibility class to an item written by an older version.
+                    CFDictionaryAddValue(update, kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
+                    SecItemUpdate(match, update)
+                } finally {
+                    CFRelease(update)
+                    CFRelease(match)
+                }
+            }
+        } finally {
+            CFRelease(dataRef)
         }
         if (status != errSecSuccess) throw failureFor(status, SecureStorageException.WriteFailure())
     }

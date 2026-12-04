@@ -107,9 +107,14 @@ class AndroidKeystoreSecureStorage(
         prefs.contains(key)
     }
 
-    private fun getOrCreateKey(): SecretKey {
+    /**
+     * Lookup, both generation attempts and the cleanup run under one process-wide lock (the
+     * Keystore is shared by every instance), so the delete after a failed StrongBox attempt can
+     * only ever remove what that attempt left: no other writer can create the key in between.
+     */
+    private fun getOrCreateKey(): SecretKey = synchronized(KEY_CREATION_LOCK) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        (keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.let { return@synchronized it.secretKey }
 
         val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
         if (preferStrongBox && modern) {
@@ -120,12 +125,13 @@ class AndroidKeystoreSecureStorage(
             } catch (_: ProviderException) {
                 null // The secure element exists but failed to generate (seen on API 28-29 devices).
             }
-            if (strongBoxKey != null) return strongBoxKey
-            // Clear anything a failed StrongBox attempt may have left under the alias.
+            if (strongBoxKey != null) return@synchronized strongBoxKey
+            // Clear anything this failed StrongBox attempt may have left under the alias (the
+            // lookup above found nothing, and the lock keeps other writers out).
             KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }.deleteEntry(keyAlias)
         }
         // Outside the catch: a failure of the regular TEE key is a real error and propagates.
-        return generateKey(strongBox = false)
+        generateKey(strongBox = false)
     }
 
     private fun generateKey(strongBox: Boolean): SecretKey {
@@ -152,5 +158,8 @@ class AndroidKeystoreSecureStorage(
         const val TAG_BITS = 128
         const val DEFAULT_PREFS_NAME = "uangku_core_crypto_secure_storage"
         const val DEFAULT_KEY_ALIAS = "uangku_core_crypto_secure_storage_key"
+
+        /** Shared by every instance: the AndroidKeyStore is one store per app process. */
+        val KEY_CREATION_LOCK = Any()
     }
 }
