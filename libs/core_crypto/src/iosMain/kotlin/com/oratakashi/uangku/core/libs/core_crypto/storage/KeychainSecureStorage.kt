@@ -29,6 +29,8 @@ import platform.Security.SecItemDelete
 import platform.Security.errSecItemNotFound
 import platform.Security.errSecNotAvailable
 import platform.Security.errSecSuccess
+import platform.Security.kSecAttrAccessible
+import platform.Security.kSecAttrAccessibleWhenUnlockedThisDeviceOnly
 import platform.Security.kSecAttrAccount
 import platform.Security.kSecAttrService
 import platform.Security.kSecClass
@@ -69,6 +71,9 @@ class KeychainSecureStorage(
         val status = memScoped {
             val query = accountQuery(key)
             CFDictionaryAddValue(query, kSecValueData, CFBridgingRetain(data))
+            // Readable only while the device is unlocked, never synced to iCloud Keychain and never
+            // restored onto another device from a backup.
+            CFDictionaryAddValue(query, kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
             SecItemAdd(query, null)
         }
         if (status != errSecSuccess) throw failureFor(status, SecureStorageException.WriteFailure())

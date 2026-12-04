@@ -18,6 +18,8 @@ class RegistrationResult internal constructor(
     val authKey: String,
     val publicKeyBase64: String,
     val wrappedPrivateKeyBase64: String,
+    val signPublicKeyBase64: String,
+    val wrappedSignPrivateKeyBase64: String,
     val session: UnlockedSession,
 )
 
@@ -28,13 +30,14 @@ class LoginStart internal constructor(
     val preparation: LoginPreparation,
 )
 
-/** Output of [UangkuCrypto.changeCredentials] — keypair (and therefore data) preserved. */
+/** Output of [UangkuCrypto.changeCredentials] — both keypairs (and therefore data) preserved. */
 @JsExport
 class CredentialChangeResult internal constructor(
     val saltBase64: String,
     val iterations: Int,
     val authKey: String,
     val wrappedPrivateKeyBase64: String,
+    val wrappedSignPrivateKeyBase64: String,
     val session: UnlockedSession,
 )
 
@@ -48,7 +51,7 @@ class CacheKeyResult internal constructor(
     val cacheKey: CacheKey,
 )
 
-/** Output of [UangkuCrypto.resetCredentials] — fresh keypair, data under the old one is lost. */
+/** Output of [UangkuCrypto.resetCredentials] — fresh keypairs, data under the old ones is lost. */
 @JsExport
 class CredentialResetResult internal constructor(
     val saltBase64: String,
@@ -56,5 +59,31 @@ class CredentialResetResult internal constructor(
     val authKey: String,
     val publicKeyBase64: String,
     val wrappedPrivateKeyBase64: String,
+    val signPublicKeyBase64: String,
+    val wrappedSignPrivateKeyBase64: String,
     val session: UnlockedSession,
+)
+
+/**
+ * Output of [UangkuCrypto.keyFingerprint]. Show [safetyNumber] (12 groups of 5 digits) or render
+ * [qrPayload] as a QR code, and compare it with the other person's device out of band.
+ */
+@JsExport
+class KeyFingerprintResult internal constructor(
+    val safetyNumber: String,
+    val qrPayload: String,
+)
+
+/**
+ * Input: where an envelope belongs (`docs/encryption.md` §4.3). Build it from the row you asked
+ * the server for, never from the envelope. Validated when used: a bad part rejects with
+ * `INVALID_ENVELOPE_CONTEXT`.
+ */
+@JsExport
+class EnvelopeContextInput(
+    val table: String,
+    val recordId: String,
+    val field: String,
+    val scope: String,
+    val revision: Int,
 )

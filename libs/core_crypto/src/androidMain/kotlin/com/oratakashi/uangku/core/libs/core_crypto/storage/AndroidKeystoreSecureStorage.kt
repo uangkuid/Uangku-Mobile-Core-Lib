@@ -1,8 +1,10 @@
 package com.oratakashi.uangku.core.libs.core_crypto.storage
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
 import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
 import com.oratakashi.uangku.core.libs.core_crypto.exception.SecureStorageException
 import kotlinx.coroutines.Dispatchers
@@ -21,12 +23,22 @@ import javax.crypto.spec.GCMParameterSpec
  * Replaces the deprecated `EncryptedSharedPreferences`/`MasterKey` (androidx.security.crypto)
  * without pulling that library in. Disk I/O runs on [Dispatchers.IO].
  *
+ * Hardening options; they only affect the key when it is first created under [keyAlias]:
+ * - [preferStrongBox]: create the key in StrongBox (a dedicated secure element, API 28+) when the
+ *   device has one, else fall back to the regular TEE. Slower per operation.
+ * - [unlockedDeviceRequired]: the key is unusable while the device is locked (API 28+), so a
+ *   stolen, locked phone cannot read stored values. Off by default because it breaks background
+ *   work that reads tokens while the screen is locked; turn it on for an instance holding only
+ *   foreground secrets (e.g. one that caches unlock material).
+ *
  * @since 17 July 2026
  */
 class AndroidKeystoreSecureStorage(
     context: Context,
     private val prefsName: String = DEFAULT_PREFS_NAME,
     private val keyAlias: String = DEFAULT_KEY_ALIAS,
+    private val preferStrongBox: Boolean = false,
+    private val unlockedDeviceRequired: Boolean = false,
 ) : SecureStorage {
 
     private val appContext = context.applicationContext
@@ -90,17 +102,31 @@ class AndroidKeystoreSecureStorage(
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
 
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        generator.init(
-            KeyGenParameterSpec.Builder(
-                keyAlias,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build(),
+        val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        if (preferStrongBox && modern) {
+            try {
+                return generateKey(strongBox = true)
+            } catch (_: StrongBoxUnavailableException) {
+                // No secure element on this device: the TEE-backed key below is the best available.
+            }
+        }
+        return generateKey(strongBox = false)
+    }
+
+    private fun generateKey(strongBox: Boolean): SecretKey {
+        val builder = KeyGenParameterSpec.Builder(
+            keyAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (strongBox) builder.setIsStrongBoxBacked(true)
+            if (unlockedDeviceRequired) builder.setUnlockedDeviceRequired(true)
+        }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        generator.init(builder.build())
         return generator.generateKey()
     }
 

@@ -1,77 +1,71 @@
-# Plan: `core_crypto` dipakai di web (Vue 3 + TS) lewat Kotlin/JS
+# Plan: hardening Zero-Knowledge `core_crypto` (temuan security review)
 
-> **Status: done** (29 November 2026). Step 1–7 dan **Phase 1 web (P1–P6)** selesai dan
-> terverifikasi (lihat `handoff.md`). Belum di-commit.
+> **Status: Fase 2, 3, dan 4 selesai** (4 Desember 2026, lihat `handoff.md`). Belum di-commit.
+> Tersisa: test iOS (butuh macOS) dan integrasi app.
 >
-> **Supersede:** dokumen ini menggantikan plan "Keychain iOS diuji di app bundle sungguhan
-> (harness XCTest)". Plan itu **belum selesai** — Step 2 (harness XCTest) belum dimulai — tapi
-> tidak dibatalkan; isinya utuh di git (`git show HEAD:plan.md`, `git show HEAD:handoff.md`). Ditimpa
-> hanya karena workflow repo menyimpan satu plan aktif; tugas web ini tidak menyentuh jalur Keychain.
+> **Supersede:** plan "`core_crypto` dipakai di web lewat Kotlin/JS" sudah selesai dan di-commit
+> (`f6f1b86`); isinya utuh di `git show f6f1b86:plan.md`.
 
 ## Context
 
-- **Sekarang:** `core_crypto` hanya Android + iOS. Frontend `Uangku-FE` (Vue 3, Vite, TS) tidak punya
-  implementasi 2SKD/AES-GCM/RSA-OAEP/envelope sendiri; kalau ditulis ulang di TS, byte-identity dengan
-  backend harus dibuktikan ulang dari nol.
-- **Target:** target Kotlin/JS (IR, ES module + `.d.ts`) dari kode `commonMain` yang sama, provider
-  WebCrypto, gate vector Set A–E lulus di Node. Facade TS tipis (`UangkuCrypto`) berbasis `Promise`.
-- **Bukan wasmJs:** `@JsExport` di wasmJs tidak bisa mengekspor class.
-- **Celah:** `commonMain` meng-`api` bundle Koin yang berisi `koin-compose*` (tidak relevan di web),
-  dan `secureStorageModule` adalah `expect` tanpa `actual` web.
+Review keamanan sistem ZK (backend `Uangku-BE` + library ini) menemukan bahwa server yang dibobol
+masih bisa:
 
-## Steps
+1. menukar public key user/member (sehingga mendapat private key family);
+2. memalsukan, menukar, atau me-rollback envelope `{v:2,ek,ct}`, karena tidak ada AAD dan tidak
+   ada tanda tangan;
+3. menurunkan `iterations` PBKDF2 (downgrade).
 
-1. **Target JS + verifikasi provider** — `libs/core_crypto/build.gradle.kts`. `cryptography-provider-optimal`
-   0.6.0 punya varian `-js`; cek dependensinya menarik `cryptography-provider-webcrypto` dan algoritma
-   PBKDF2/HKDF/AES-GCM/RSA-OAEP(PEM)/random tersedia. Kalau tidak → berhenti, lapor.
-2. **Source set `mobileMain`** — lewat hierarchy template (bukan `dependsOn` manual, yang mematikan
-   template default). Pindahkan Koin + `di/cryptoModule.kt` + `expect val secureStorageModule` ke
-   `mobileMain`, package sama. *Android/iOS:* `androidMain`/`iosMain` tetap melihat Koin lewat
-   `mobileMain`; artefak yang dipublish tetap membawa Koin sebagai `api` → konsumen tidak berubah.
-3. **`actual` JS** — `text/TextNormalizer.js.kt` (`String.prototype.normalize("NFC")`). Tidak ada
-   `SecureStorage` web (keputusan keamanan, menunggu user).
-4. **Facade `web/`** di `jsMain` — `UangkuCrypto`, handle opaque `UnlockedSessionHandle`/`LoginPreparationHandle`,
-   kelas output polos, error ber-`code`. Tanpa DI.
-5. **Test** — `commonTest` di `jsNodeTest` (termasuk vector 600k), `jsTest` untuk facade, plus
-   `testAndroidHostTest` sebagai regresi Android.
-6. **Paket npm lokal** — `@uangku/core-crypto@0.0.1-snapshot.0`, ukur min+gzip. Tidak publish.
-7. **Docs** — `docs/core_crypto.md` bagian "Web (Kotlin/JS)", tabel modul `README.md`.
+Di sisi library ditemukan juga bahwa login tidak mengecek pasangan public/private key, dan
+Keychain/Keystore memakai default yang longgar.
 
-## Phase 1 web: session ala 1Password + cache transaksi terenkripsi
+Keputusan user:
+- integritas diperbaiki dengan **AAD + tanda tangan** (envelope v3). Rencananya Ed25519; yang dipakai
+  **ECDSA P-256**, karena Android baru punya Ed25519 di API 33 sedangkan `minSdk` 24;
+- metadata cukup didokumentasikan;
+- proyek **greenfield**, jadi tidak ada jalur kompatibilitas v2.
 
-Keputusan user (29 Nov 2026):
-- **Session ala 1Password.** Secret Key disimpan di perangkat oleh FE, password diketik setiap
-  reload, tidak ada perubahan backend.
-- **Cache terenkripsi ikut Phase 1.**
-- **SQLCipher Android memakai kunci turunan unlockKey**, jadi primitif cache ditaruh di `commonMain`.
-  Sifatnya additive; Android belum memakainya.
+Kontrak lintas repo ditulis di `Uangku-BE/docs/encryption.md`.
 
-Desain kunci:
+**Gate:** semua test Kotlin, lama dan baru, harus hijau. Tidak ada test yang di-skip atau dihapus.
 
-```
-cacheKey = random(32)
-wrapKey  = HKDF-SHA256(ikm=unlockKey, salt=null, info="uangku-local-cache-wrap-v1", 32)
-wrapped  = SealedData(AES-GCM(wrapKey, cacheKey))
-chunk    = SealedData(AES-GCM(cacheKey, utf8(json)))
-```
+## Fase 2 — hardening tanpa ubah kontrak (selesai)
 
-Label `info` baru hanya dipakai lokal, bukan kontrak backend. Algoritma, container, dan vector yang
-ada tidak berubah. Container tanpa AAD, jadi FE menaruh `chunkId`/`userId` di dalam plaintext dan
-memverifikasinya setelah dibuka.
+1. **Verifikasi pasangan key saat login.**
+   - `completeLogin` menerima `EncryptedVault(wrapped, publicKeyBase64)`.
+   - Setelah unwrap, dilakukan tantangan acak: encrypt dengan public key, lalu decrypt dengan private key.
+   - Kalau gagal → `CryptoException.KeyMismatch`, dan private key di-zeroize.
+   - `UnlockedSession.publicKeyBase64` berisi key yang sudah terverifikasi.
+2. **Floor iterations.**
+   - `KdfParameters.MIN_ITERATIONS = 600_000`; di bawah itu → `WeakKdfParameters`.
+   - Berlaku di register, prepareLogin, change, dan reset.
+   - `DefaultAccountCrypto(minimumIterations = …)` hanya diturunkan oleh test.
+3. **Fingerprint & pin.**
+   - `identity/KeyFingerprint`: SHA-512 berdomain atas SPKI DER (+ sign key, untuk Fase 3), safety number 12×5 digit, payload QR.
+   - `identity/KeyPinStore`: TOFU di atas `SecureStorage` dengan status `Unverified` / `Verified` / `Changed`, plus `requireVerified`. Didaftarkan di Koin `cryptoModule`.
+   - Web: `UangkuCrypto.keyFingerprint()`. Pin store tidak tersedia di web karena tidak ada SecureStorage.
+4. **Storage.**
+   - iOS Keychain: `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
+   - Android Keystore: opsi `preferStrongBox` dan `unlockedDeviceRequired`, keduanya default off supaya tetap kompatibel.
+5. **Test JS browser.** `karma.config.d/mocha-timeout.js` menyamakan timeout Mocha dengan Node (120 s).
 
-P1. `kdf/KdfConstants.kt`: tambah `INFO_LOCAL_CACHE_WRAP`.
-P2. `commonMain/.../cache/LocalCacheKeyring.kt`: `create` / `open` / `rewrap`. Tidak masuk Koin.
-P3. Facade web: handle `CacheKey`, `CacheKeyResult`, serta `createCacheKey` / `openCacheKey` /
-    `rewrapCacheKey` / `sealCacheChunk` / `openCacheChunk`.
-P4. Test: `commonTest/cache/LocalCacheKeyringTest.kt` dan tambahan di `jsTest` `UangkuCryptoTest`.
-P5. Pengukuran sekali jalan: waktu `openEnvelope` per field vs `openCacheChunk` per chunk.
-P6. Docs: "Cache lokal terenkripsi" di `docs/core_crypto.md`.
+## Fase 3 — envelope v3 (selesai)
 
-*Android/iOS:* hanya ada kelas baru di `commonMain`; perilaku yang ada tidak berubah. Di luar scope:
-persistensi session ala Proton, SQLite WASM, `SecureStorage` web, migrasi SQLCipher Android.
+Kontrak: `Uangku-BE/docs/encryption.md` §4.3.
 
-## Open questions
+- `asymmetric/EcdsaSigner`: ECDSA P-256/SHA-256, tanda tangan raw `r‖s` 64 byte, public key SPKI DER,
+  private key PKCS#8 DER. `verify` tidak pernah melempar; input rusak = `false`.
+- `SymmetricCipher.seal/open` mendapat parameter `aad`.
+- `envelope/EnvelopeContext`: AAD kanonik `uangku-env-v3|table|record_id|field|scope|revision`, aturan per bagian
+  sama dengan PHP (`InvalidEnvelopeContext(part)`).
+- `HybridEnvelope` v3 `{v:3,kid,ek,ct,sig}`. `open` memverifikasi tanda tangan **sebelum** dekripsi
+  (`SignatureInvalid`); v2 ditolak (`UnsupportedVersion`).
+- Keypair signing dibuat di register/reset, di-wrap dengan `HKDF(unlockKey, "uangku-sign-wrap-v1")`
+  (`kdf/WrapKeys`), dibuka dan dibuktikan pasangannya saat login (`KeyMismatch`).
+- `KeyFingerprint.of(publicKey, signPublicKeyDer)` mencakup sign key.
+- JS facade: `sealEnvelope`, `openEnvelope`, `envelopeSigner`, `keyFingerprint(public, signPublic)`.
+- Set F dari PHP di `support/KdfVectors.kt`, diuji `envelope/EnvelopeV3VectorTest`.
 
-- Persistensi session ala Proton (endpoint `ClientKey`) ditunda ke phase berikutnya.
-- iOS tidak bisa di-link/dijalankan di WSL; regresi iOS hanya diverifikasi lewat kompilasi metadata
-  `mobileMain`/`iosMain` sejauh yang bisa di Linux.
+## Fase 4 — dokumentasi (selesai)
+
+`docs/core_crypto.md` (API v3) dan `encryption.md` root menunjuk ke kontrak backend.

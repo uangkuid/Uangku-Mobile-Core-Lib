@@ -9,8 +9,11 @@ import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.RsaOaepCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.cache.LocalCacheKeyring
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.AesGcmCipher
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.SealedData
+import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
+import com.oratakashi.uangku.core.libs.core_crypto.envelope.EnvelopeContext
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCodec
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCryptor
+import com.oratakashi.uangku.core.libs.core_crypto.identity.KeyFingerprint
 import com.oratakashi.uangku.core.libs.core_crypto.kdf.KdfParameters
 import com.oratakashi.uangku.core.libs.core_crypto.kdf.Pbkdf2HkdfKeyDerivationEngine
 import com.oratakashi.uangku.core.libs.core_crypto.key.SecretBytes
@@ -40,11 +43,20 @@ class UangkuCrypto {
 
     private val asymmetricCryptor = RsaOaepCryptor()
     private val symmetricCipher = AesGcmCipher()
-    private val account = DefaultAccountCrypto(
-        keyDerivationEngine = Pbkdf2HkdfKeyDerivationEngine(),
-        asymmetricCryptor = asymmetricCryptor,
-        symmetricCipher = symmetricCipher,
-    )
+
+    /**
+     * Lowest PBKDF2 count accepted ([KdfParameters.MIN_ITERATIONS]). Internal, not exported:
+     * only this module's tests lower it to run fast.
+     */
+    internal var minimumIterations: Int = KdfParameters.MIN_ITERATIONS
+
+    private val account
+        get() = DefaultAccountCrypto(
+            keyDerivationEngine = Pbkdf2HkdfKeyDerivationEngine(),
+            asymmetricCryptor = asymmetricCryptor,
+            symmetricCipher = symmetricCipher,
+            minimumIterations = minimumIterations,
+        )
     private val hybridEnvelope = HybridEnvelopeCryptor(asymmetricCryptor, symmetricCipher)
     private val cacheKeyring = LocalCacheKeyring(symmetricCipher)
 
@@ -72,6 +84,8 @@ class UangkuCrypto {
                 authKey = material.authKey,
                 publicKeyBase64 = material.publicKeyBase64,
                 wrappedPrivateKeyBase64 = material.wrappedPrivateKeyBase64,
+                signPublicKeyBase64 = material.signPublicKeyBase64,
+                wrappedSignPrivateKeyBase64 = material.wrappedSignPrivateKeyBase64,
                 session = UnlockedSession(material.session),
             )
         }
@@ -88,10 +102,19 @@ class UangkuCrypto {
         }
 
     /**
-     * Login step 2: unwraps the private key. [prep] is consumed — destroyed on success and on
-     * failure. Wrong password or Secret Key rejects with `INTEGRITY_CHECK_FAILURE`.
+     * Login step 2: unwraps both private keys and checks that [publicKeyBase64] and
+     * [signPublicKeyBase64] (the login response's `public_key` / `sign_public_key`) belong to
+     * them. [prep] is consumed — destroyed on success and on failure. Wrong password or Secret
+     * Key rejects with `INTEGRITY_CHECK_FAILURE`; a public key that is not the account's own
+     * rejects with `KEY_MISMATCH`.
      */
-    fun completeLogin(prep: LoginPreparation, wrappedPrivateKeyBase64: String): Promise<UnlockedSession> =
+    fun completeLogin(
+        prep: LoginPreparation,
+        wrappedPrivateKeyBase64: String,
+        publicKeyBase64: String,
+        wrappedSignPrivateKeyBase64: String,
+        signPublicKeyBase64: String,
+    ): Promise<UnlockedSession> =
         launch {
             try {
                 ensureAlive(prep.isDestroyed)
@@ -101,15 +124,18 @@ class UangkuCrypto {
                     prep.core.authKey,
                     SecretBytes.wrap(prep.core.unlockKey.copyBytes()),
                 )
-                UnlockedSession(account.completeLogin(ownedPreparation, EncryptedVault(wrappedPrivateKeyBase64)))
+                val vault = EncryptedVault(
+                    wrappedPrivateKeyBase64, publicKeyBase64, wrappedSignPrivateKeyBase64, signPublicKeyBase64,
+                )
+                UnlockedSession(account.completeLogin(ownedPreparation, vault))
             } finally {
                 prep.destroy()
             }
         }
 
     /**
-     * Changes password and Secret Key while logged in; the keypair is re-wrapped, data preserved.
-     * [session] stays valid; destroy it once the server has accepted the change.
+     * Changes password and Secret Key while logged in; both keypairs are re-wrapped, data
+     * preserved. [session] stays valid; destroy it once the server has accepted the change.
      */
     fun changeCredentials(
         session: UnlockedSession,
@@ -124,11 +150,12 @@ class UangkuCrypto {
             iterations = material.iterations,
             authKey = material.authKey,
             wrappedPrivateKeyBase64 = material.wrappedPrivateKeyBase64,
+            wrappedSignPrivateKeyBase64 = material.wrappedSignPrivateKeyBase64,
             session = UnlockedSession(material.session),
         )
     }
 
-    /** Resets credentials without the old password: fresh keypair, old data becomes unreadable. */
+    /** Resets credentials without the old password: fresh keypairs, old data becomes unreadable. */
     fun resetCredentials(newPassword: String, newSecretKey: String, iterations: Int): Promise<CredentialResetResult> =
         launch {
             val material = account.resetCredentials(newPassword, UangkuSecretKey.parse(newSecretKey), iterations)
@@ -138,20 +165,68 @@ class UangkuCrypto {
                 authKey = material.authKey,
                 publicKeyBase64 = material.publicKeyBase64,
                 wrappedPrivateKeyBase64 = material.wrappedPrivateKeyBase64,
+                signPublicKeyBase64 = material.signPublicKeyBase64,
+                wrappedSignPrivateKeyBase64 = material.wrappedSignPrivateKeyBase64,
                 session = UnlockedSession(material.session),
             )
         }
 
-    /** Encrypts UTF-8 [plaintext] to [publicKeyBase64] (`base64(PEM SPKI)`); resolves `{"v":2,"ek":…,"ct":…}`. */
-    fun sealEnvelope(publicKeyBase64: String, plaintext: String): Promise<String> = launch {
-        HybridEnvelopeCodec.encode(hybridEnvelope.seal(publicKeyBase64, plaintext.encodeToByteArray()))
+    /**
+     * Fingerprint of another user's keys — [publicKeyBase64] (`public_key`) and
+     * [signPublicKeyBase64] (`sign_public_key`) — to compare out of band before trusting them
+     * (e.g. before wrapping the family key to them, or accepting envelopes they signed). The web
+     * has no secure pin storage, so the app keeps the comparison result itself. An unparseable
+     * key rejects with `DECRYPTION_FAILURE`.
+     */
+    fun keyFingerprint(publicKeyBase64: String, signPublicKeyBase64: String): Promise<KeyFingerprintResult> = launch {
+        val fingerprint = KeyFingerprint.of(publicKeyBase64, EncodingUtils.decodeBase64(signPublicKeyBase64))
+        KeyFingerprintResult(fingerprint.safetyNumber, fingerprint.qrPayload)
     }
 
-    /** Decrypts an envelope JSON with the session's private key; resolves the UTF-8 plaintext. */
-    fun openEnvelope(session: UnlockedSession, envelopeJson: String): Promise<String> = launch {
+    /**
+     * Encrypts UTF-8 [plaintext] to [recipientPublicKeyBase64] for [context], signed by this
+     * [session] as [userId] (the logged-in user's id; becomes `kid`). Resolves the envelope v3
+     * JSON `{"v":3,"kid":…,"ek":…,"ct":…,"sig":…}`.
+     */
+    fun sealEnvelope(
+        session: UnlockedSession,
+        userId: String,
+        recipientPublicKeyBase64: String,
+        context: EnvelopeContextInput,
+        plaintext: String,
+    ): Promise<String> = launch {
         ensureAlive(session.isDestroyed)
-        hybridEnvelope.open(session.core.privateKeyPem, HybridEnvelopeCodec.decode(envelopeJson)).decodeToString()
+        val envelope = hybridEnvelope.seal(
+            recipientPublicKeyBase64, context.toCore(), session.core.signer(userId), plaintext.encodeToByteArray(),
+        )
+        HybridEnvelopeCodec.encode(envelope)
     }
+
+    /** The `kid` (writer's user id) of an envelope, to look up the writer's pinned signing key. */
+    fun envelopeSigner(envelopeJson: String): Promise<String> = launch {
+        HybridEnvelopeCodec.decode(envelopeJson).signerId
+    }
+
+    /**
+     * Verifies and decrypts an envelope v3 for [context] with the session's private key; resolves
+     * the UTF-8 plaintext. [signerPublicKeyBase64] is the writer's `sign_public_key` from the
+     * app's verified pins (use [envelopeSigner] to learn who wrote it). A signature that does not
+     * match rejects with `SIGNATURE_INVALID` before anything is decrypted.
+     */
+    fun openEnvelope(
+        session: UnlockedSession,
+        envelopeJson: String,
+        context: EnvelopeContextInput,
+        signerPublicKeyBase64: String,
+    ): Promise<String> = launch {
+        ensureAlive(session.isDestroyed)
+        hybridEnvelope.open(
+            session.core.privateKeyPem, HybridEnvelopeCodec.decode(envelopeJson), context.toCore(), signerPublicKeyBase64,
+        ).decodeToString()
+    }
+
+    private fun EnvelopeContextInput.toCore() =
+        EnvelopeContext(table, recordId, field, scope, revision.toLong())
 
     /**
      * Creates the device-local cache key for this account. Persist `wrappedCacheKeyBase64`; it can

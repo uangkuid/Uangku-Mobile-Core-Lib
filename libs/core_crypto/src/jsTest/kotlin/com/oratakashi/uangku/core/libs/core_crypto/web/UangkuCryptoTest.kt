@@ -20,9 +20,13 @@ import kotlin.time.Duration.Companion.seconds
  */
 class UangkuCryptoTest {
 
-    private val crypto = UangkuCrypto()
     private val iterations = 1000
+    private val crypto = UangkuCrypto().apply { minimumIterations = iterations }
     private val timeout = 90.seconds
+
+    private val userId = "3f1e2d3c-4b5a-4697-8877-665544332211"
+    private val walletId = "5d2c1f0e-3b4a-4f6e-8d7c-9a0b1c2d3e4f"
+    private fun amount(revision: Int = 1) = EnvelopeContextInput("wallets", walletId, "amount", walletId, revision)
 
     private suspend fun rejectionOf(promise: Promise<*>): UangkuCryptoError =
         try {
@@ -32,6 +36,18 @@ class UangkuCryptoTest {
             e
         }
 
+    private fun login(start: LoginStart, wrapped: String, publicKey: String, wrappedSign: String, signPublicKey: String) =
+        crypto.completeLogin(start.preparation, wrapped, publicKey, wrappedSign, signPublicKey)
+
+    private fun login(start: LoginStart, reg: RegistrationResult) =
+        login(start, reg.wrappedPrivateKeyBase64, reg.publicKeyBase64, reg.wrappedSignPrivateKeyBase64, reg.signPublicKeyBase64)
+
+    private fun seal(session: UnlockedSession, text: String, revision: Int = 1) =
+        crypto.sealEnvelope(session, userId, session.publicKeyBase64, amount(revision), text)
+
+    private fun open(session: UnlockedSession, envelope: String, signPublicKey: String, revision: Int = 1) =
+        crypto.openEnvelope(session, envelope, amount(revision), signPublicKey)
+
     @Test
     fun register_login_and_envelope_round_trip() = runTest(timeout = timeout) {
         val reg = crypto.prepareRegistration("correcthorse", null, iterations).await()
@@ -40,18 +56,43 @@ class UangkuCryptoTest {
         val start = crypto.prepareLogin("correcthorse", reg.secretKey, reg.saltBase64, reg.iterations).await()
         assertEquals(reg.authKey, start.authKey, "login authKey must match the registered one")
 
-        val session = crypto.completeLogin(start.preparation, reg.wrappedPrivateKeyBase64).await()
+        val session = login(start, reg).await()
         assertFalse(session.isDestroyed)
+        assertEquals(reg.publicKeyBase64, session.publicKeyBase64)
+        assertEquals(reg.signPublicKeyBase64, session.signPublicKeyBase64)
         assertTrue(start.preparation.isDestroyed, "completeLogin must consume the preparation")
 
-        val envelope = crypto.sealEnvelope(reg.publicKeyBase64, "Rp150.000 — café").await()
-        assertTrue(envelope.contains("\"v\":2"), "envelope must be the v2 {v,ek,ct} JSON")
-        assertEquals("Rp150.000 — café", crypto.openEnvelope(session, envelope).await())
-        // The registration session holds the same private key.
-        assertEquals("Rp150.000 — café", crypto.openEnvelope(reg.session, envelope).await())
+        val envelope = seal(session, "Rp150.000 — café").await()
+        assertTrue(envelope.contains("\"v\":3"), "envelope must be the signed v3 JSON")
+        assertEquals(userId, crypto.envelopeSigner(envelope).await())
+        assertEquals("Rp150.000 — café", open(session, envelope, reg.signPublicKeyBase64).await())
+        // The registration session holds the same keys.
+        assertEquals("Rp150.000 — café", open(reg.session, envelope, reg.signPublicKeyBase64).await())
 
         session.destroy()
         reg.session.destroy()
+    }
+
+    @Test
+    fun a_moved_rolled_back_or_forged_envelope_rejects_with_signature_invalid() = runTest(timeout = timeout) {
+        val me = crypto.prepareRegistration("me", null, iterations).await()
+        val attacker = crypto.prepareRegistration("attacker", null, iterations).await()
+        val envelope = seal(me.session, "150000", revision = 2).await()
+
+        assertEquals("SIGNATURE_INVALID", rejectionOf(open(me.session, envelope, me.signPublicKeyBase64, revision = 1)).code)
+        val otherRecord = EnvelopeContextInput("wallets", userId, "amount", userId, 2)
+        assertEquals(
+            "SIGNATURE_INVALID",
+            rejectionOf(crypto.openEnvelope(me.session, envelope, otherRecord, me.signPublicKeyBase64)).code,
+        )
+        // Anyone can encrypt to my key and claim my id, but only I can sign as me.
+        val forged = crypto.sealEnvelope(attacker.session, userId, me.publicKeyBase64, amount(2), "999999").await()
+        assertEquals("SIGNATURE_INVALID", rejectionOf(open(me.session, forged, me.signPublicKeyBase64, revision = 2)).code)
+        assertEquals(
+            "INVALID_ENVELOPE_CONTEXT",
+            rejectionOf(crypto.openEnvelope(me.session, envelope, EnvelopeContextInput("wallets", "x", "amount", walletId, 2), me.signPublicKeyBase64)).code,
+        )
+        listOf(me.session, attacker.session).forEach { it.destroy() }
     }
 
     @Test
@@ -60,7 +101,7 @@ class UangkuCryptoTest {
         val start = crypto.prepareLogin("wrongpass", reg.secretKey, reg.saltBase64, iterations).await()
         assertNotEquals(reg.authKey, start.authKey)
 
-        val error = rejectionOf(crypto.completeLogin(start.preparation, reg.wrappedPrivateKeyBase64))
+        val error = rejectionOf(login(start, reg))
         assertEquals("INTEGRITY_CHECK_FAILURE", error.code)
         assertTrue(js("error instanceof Error") as Boolean, "must reject with a real JS Error")
         val message = error.message.orEmpty()
@@ -72,21 +113,22 @@ class UangkuCryptoTest {
     @Test
     fun destroyed_handles_are_rejected() = runTest(timeout = timeout) {
         val reg = crypto.prepareRegistration("pw", null, iterations).await()
-        val envelope = crypto.sealEnvelope(reg.publicKeyBase64, "x").await()
+        val envelope = seal(reg.session, "x").await()
 
         reg.session.destroy()
         assertTrue(reg.session.isDestroyed)
-        assertEquals("SESSION_DESTROYED", rejectionOf(crypto.openEnvelope(reg.session, envelope)).code)
+        assertEquals("SESSION_DESTROYED", rejectionOf(open(reg.session, envelope, reg.signPublicKeyBase64)).code)
+        assertEquals("SESSION_DESTROYED", rejectionOf(seal(reg.session, "y")).code)
         assertEquals(
             "SESSION_DESTROYED",
             rejectionOf(crypto.changeCredentials(reg.session, "new", reg.secretKey, iterations)).code,
         )
 
         val start = crypto.prepareLogin("pw", reg.secretKey, reg.saltBase64, iterations).await()
-        crypto.completeLogin(start.preparation, reg.wrappedPrivateKeyBase64).await().destroy()
+        login(start, reg).await().destroy()
         assertEquals(
             "SESSION_DESTROYED",
-            rejectionOf(crypto.completeLogin(start.preparation, reg.wrappedPrivateKeyBase64)).code,
+            rejectionOf(login(start, reg)).code,
             "a consumed preparation cannot be replayed",
         )
     }
@@ -94,40 +136,45 @@ class UangkuCryptoTest {
     @Test
     fun change_credentials_keeps_data_and_reset_loses_it() = runTest(timeout = timeout) {
         val reg = crypto.prepareRegistration("old", null, iterations).await()
-        val envelope = crypto.sealEnvelope(reg.publicKeyBase64, "150000").await()
+        val envelope = seal(reg.session, "150000").await()
 
         val newSk = crypto.generateSecretKey().await()
         val change = crypto.changeCredentials(reg.session, "new", newSk, iterations).await()
         val start = crypto.prepareLogin("new", newSk, change.saltBase64, change.iterations).await()
         assertEquals(change.authKey, start.authKey)
-        val session = crypto.completeLogin(start.preparation, change.wrappedPrivateKeyBase64).await()
-        assertEquals("150000", crypto.openEnvelope(session, envelope).await())
+        val session = login(
+            start, change.wrappedPrivateKeyBase64, reg.publicKeyBase64,
+            change.wrappedSignPrivateKeyBase64, reg.signPublicKeyBase64,
+        ).await()
+        assertEquals("150000", open(session, envelope, reg.signPublicKeyBase64).await())
 
         val reset = crypto.resetCredentials("brandnew", crypto.generateSecretKey().await(), iterations).await()
         assertNotEquals(reg.publicKeyBase64, reset.publicKeyBase64)
-        assertTrue(rejectionOf(crypto.openEnvelope(reset.session, envelope)).code.isNotEmpty())
+        assertNotEquals(reg.signPublicKeyBase64, reset.signPublicKeyBase64)
+        assertTrue(rejectionOf(open(reset.session, envelope, reg.signPublicKeyBase64)).code.isNotEmpty())
         listOf(reg.session, change.session, session, reset.session).forEach { it.destroy() }
     }
 
     @Test
     fun malformed_inputs_map_to_codes() = runTest(timeout = timeout) {
         val reg = crypto.prepareRegistration("pw", null, iterations).await()
-        assertEquals(
-            "UNSUPPORTED_VERSION",
-            rejectionOf(crypto.openEnvelope(reg.session, """{"v":1,"ek":"e","ct":"c"}""")).code,
-        )
-        assertEquals(
-            "INVALID_CIPHERTEXT_FORMAT",
-            rejectionOf(crypto.openEnvelope(reg.session, "not json")).code,
-        )
+        for (old in listOf("""{"v":1,"ek":"e","ct":"c"}""", """{"v":2,"ek":"e","ct":"c"}""")) {
+            assertEquals("UNSUPPORTED_VERSION", rejectionOf(open(reg.session, old, reg.signPublicKeyBase64)).code)
+        }
+        assertEquals("INVALID_CIPHERTEXT_FORMAT", rejectionOf(open(reg.session, "not json", reg.signPublicKeyBase64)).code)
         val start = crypto.prepareLogin("pw", reg.secretKey, reg.saltBase64, iterations).await()
         assertEquals(
             "INVALID_CIPHERTEXT_FORMAT",
-            rejectionOf(crypto.completeLogin(start.preparation, "AAAA")).code,
+            rejectionOf(login(start, "AAAA", reg.publicKeyBase64, reg.wrappedSignPrivateKeyBase64, reg.signPublicKeyBase64)).code,
         )
         assertEquals(
             "INVALID_SECRET_KEY_FORMAT",
             rejectionOf(crypto.prepareLogin("pw", "not-a-key", reg.saltBase64, iterations)).code,
+        )
+        assertEquals(
+            "WEAK_KDF_PARAMETERS",
+            rejectionOf(crypto.prepareLogin("pw", reg.secretKey, reg.saltBase64, iterations - 1)).code,
+            "a server must not be able to lower the iteration count",
         )
         reg.session.destroy()
     }
@@ -143,7 +190,7 @@ class UangkuCryptoTest {
 
         // "Reload": log in again from the persisted pieces, then reopen the stored wrapped key.
         val start = crypto.prepareLogin("pw", reg.secretKey, reg.saltBase64, iterations).await()
-        val session = crypto.completeLogin(start.preparation, reg.wrappedPrivateKeyBase64).await()
+        val session = login(start, reg).await()
         val cacheKey = crypto.openCacheKey(session, created.wrappedCacheKeyBase64).await()
         assertEquals(chunkJson, crypto.openCacheChunk(cacheKey, sealed).await())
 
@@ -175,6 +222,53 @@ class UangkuCryptoTest {
         assertEquals("data", crypto.openCacheChunk(reopened, sealed).await())
         listOf(a.session, b.session, change.session).forEach { it.destroy() }
         listOf(created.cacheKey, reopened).forEach { it.destroy() }
+    }
+
+    @Test
+    fun swapped_public_keys_reject_with_key_mismatch() = runTest(timeout = timeout) {
+        val reg = crypto.prepareRegistration("pw", null, iterations).await()
+        val other = crypto.prepareRegistration("other", null, iterations).await()
+
+        var start = crypto.prepareLogin("pw", reg.secretKey, reg.saltBase64, iterations).await()
+        assertEquals(
+            "KEY_MISMATCH",
+            rejectionOf(login(start, reg.wrappedPrivateKeyBase64, other.publicKeyBase64, reg.wrappedSignPrivateKeyBase64, reg.signPublicKeyBase64)).code,
+        )
+        assertTrue(start.preparation.isDestroyed)
+
+        start = crypto.prepareLogin("pw", reg.secretKey, reg.saltBase64, iterations).await()
+        assertEquals(
+            "KEY_MISMATCH",
+            rejectionOf(login(start, reg.wrappedPrivateKeyBase64, reg.publicKeyBase64, reg.wrappedSignPrivateKeyBase64, other.signPublicKeyBase64)).code,
+        )
+        listOf(reg.session, other.session).forEach { it.destroy() }
+    }
+
+    @Test
+    fun the_default_floor_refuses_weak_iteration_counts() = runTest(timeout = timeout) {
+        val strict = UangkuCrypto()
+        assertEquals(
+            "WEAK_KDF_PARAMETERS",
+            rejectionOf(strict.prepareLogin("pw", strict.generateSecretKey().await(), "AAAAAAAAAAAAAAAAAAAAAA==", 100_000)).code,
+        )
+    }
+
+    @Test
+    fun key_fingerprint_covers_both_keys_and_distinguishes_accounts() = runTest(timeout = timeout) {
+        val a = crypto.prepareRegistration("a", null, iterations).await()
+        val b = crypto.prepareRegistration("b", null, iterations).await()
+        val fa = crypto.keyFingerprint(a.publicKeyBase64, a.signPublicKeyBase64).await()
+        assertEquals(fa.safetyNumber, crypto.keyFingerprint(a.publicKeyBase64, a.signPublicKeyBase64).await().safetyNumber)
+        assertTrue(Regex("""^(\d{5} ){11}\d{5}$""").matches(fa.safetyNumber), fa.safetyNumber)
+        assertTrue(fa.qrPayload.startsWith("uangku-fp-v1:"))
+        // Same encryption key, someone else's signing key: a different identity.
+        assertNotEquals(fa.safetyNumber, crypto.keyFingerprint(a.publicKeyBase64, b.signPublicKeyBase64).await().safetyNumber)
+        assertNotEquals(fa.safetyNumber, crypto.keyFingerprint(b.publicKeyBase64, b.signPublicKeyBase64).await().safetyNumber)
+        assertEquals(
+            "DECRYPTION_FAILURE",
+            rejectionOf(crypto.keyFingerprint(KdfVectors.setDPublicKeyB64.drop(8), a.signPublicKeyBase64)).code,
+        )
+        listOf(a.session, b.session).forEach { it.destroy() }
     }
 
     /** The facade path itself is byte-identical with the backend at the real 600k iterations. */

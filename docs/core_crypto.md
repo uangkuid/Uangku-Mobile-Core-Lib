@@ -37,8 +37,9 @@ authKey   = base64(HKDF-SHA256(ikm=unlockKey, salt=null, info="uangku-auth-v1", 
 | `text/` | `String.normalizeNfc()` | expect/actual (Android `java.text.Normalizer`, iOS `precomposedStringWithCanonicalMapping`, JS `String.prototype.normalize("NFC")`) |
 | `kdf/` | `KeyDerivationEngine` / `Pbkdf2HkdfKeyDerivationEngine`, `KdfParameters` | 2SKD |
 | `cipher/` | `SealedData`, `SymmetricCipher` / `AesGcmCipher` | Container `ver‖iv‖ct‖tag`, AES-256-GCM |
-| `asymmetric/` | `AsymmetricCryptor` / `RsaOaepCryptor` | RSA-OAEP-SHA256 4096, `maxPlaintextSizeBytes=446` |
-| `envelope/` | `HybridEnvelope`, `HybridEnvelopeCodec`, `HybridEnvelopeCryptor` | `{v,ek,ct}` — `ct` pakai ulang `SealedData` |
+| `asymmetric/` | `AsymmetricCryptor` / `RsaOaepCryptor`, `EcdsaSigner` | RSA-OAEP-SHA256 4096, `maxPlaintextSizeBytes=446`; ECDSA P-256 raw `r‖s` |
+| `envelope/` | `HybridEnvelope`, `HybridEnvelopeCodec`, `HybridEnvelopeCryptor`, `EnvelopeContext`, `EnvelopeSigner` | Envelope v3 `{v,kid,ek,ct,sig}` — `ct` pakai ulang `SealedData` |
+| `identity/` | `KeyFingerprint`, `KeyPinStore`, `KeyTrust` | Fingerprint key orang lain + pin TOFU |
 | `account/` | `AccountCrypto` / `DefaultAccountCrypto` | Facade register/login/change/reset → data class polos |
 | `cache/` | `LocalCacheKeyring`, `CacheKeyMaterial` | Kunci cache lokal terenkripsi (dibungkus turunan unlockKey), lihat "Cache lokal terenkripsi" |
 | `storage/` | `SecureStorage` (interface) | Android Keystore / iOS Keychain (web: belum ada) |
@@ -47,26 +48,57 @@ authKey   = base64(HKDF-SHA256(ikm=unlockKey, salt=null, info="uangku-auth-v1", 
 
 ## Container AES-GCM
 
-`base64( ver(0x02) ‖ iv(12B) ‖ ciphertext(N) ‖ tag(16B) )`, min 29 byte, tanpa AAD. `SealedData`
+`base64( ver(0x02) ‖ iv(12B) ‖ ciphertext(N) ‖ tag(16B) )`, min 29 byte. AAD opsional
+(`seal/open(key, …, aad)`): envelope v3 memakai konteksnya sebagai AAD, wrap kunci tidak. `SealedData`
 memvalidasi versi + panjang; versi ≠ 0x02 → `UnsupportedVersion`, terlalu pendek/base64 rusak →
 `InvalidCiphertextFormat`. `AesGcmCipher.open` memetakan kegagalan tag → `IntegrityCheckFailure`
 (catatan jujur: kunci salah menghasilkan kegagalan yang sama — bukan bukti tamper eksak).
 
-## Hybrid envelope
+## Hybrid envelope v3
 
-`dataKey = random(32)` → `ct = base64(SealedData(AES-GCM(dataKey, plaintext)))`,
-`ek = base64(RSA-OAEP(publicKey, dataKey))`. Dipakai untuk **semua** field finansial dan untuk
-membungkus family private key (RSA langsung mustahil: PEM RSA-4096 ~3.2KB ≫ limit 446 byte).
+Kontrak lengkap: `Uangku-BE/docs/encryption.md` §4.3. Ringkasnya:
+
+```
+aad = utf8("uangku-env-v3|table|record_id|field|scope|revision")      // EnvelopeContext.canonical
+ct  = SealedData(AES-GCM(dataKey, plaintext, aad))
+ek  = RSA-OAEP(recipientPublicKey, dataKey)
+sig = ECDSA-P256(signPriv, "uangku-sig-v3" ‖ 0x00 ‖ lp(aad) ‖ lp(kid) ‖ lp(ek) ‖ lp(ct))   // raw r‖s
+```
+
+- Dipakai untuk **semua** field finansial dan untuk membungkus family private key (RSA langsung mustahil:
+  PEM RSA-4096 ~3.2KB ≫ limit 446 byte).
+- `HybridEnvelopeCryptor.seal(recipientPub, context, session.signer(userId), plaintext)` dan
+  `open(privateKey, envelope, context, signerPublicKey)`. `open` memverifikasi tanda tangan **sebelum**
+  dekripsi apa pun; gagal → `SignatureInvalid`.
+- `context` selalu dihitung pembaca sendiri (id record, field, scope, revision yang ia harapkan), bukan
+  diambil dari respons server. `signerPublicKey` diambil dari pin lokal untuk `kid`, bukan dari respons yang
+  sama.
+- `EnvelopeContext` menolak bagian yang melanggar aturan (`InvalidEnvelopeContext(part)`), identik dengan
+  `EncryptionHelper::envelopeAad()` di PHP.
+- Anti-rollback adalah tugas app: simpan `revision` tertinggi per record dan tolak yang lebih rendah.
+- v2 `{v,ek,ct}` ditolak (`UnsupportedVersion`).
 
 ## Facade (`AccountCrypto`)
 
 - `prepareRegistration(password, secretKey?, iterations)` → `RegistrationMaterial`
-  (`secretKey`, `saltBase64`, `authKey`, `publicKeyBase64`, `wrappedPrivateKeyBase64`, `session`).
+  (`secretKey`, `saltBase64`, `authKey`, `publicKeyBase64`, `wrappedPrivateKeyBase64`,
+  `signPublicKeyBase64`, `wrappedSignPrivateKeyBase64`, `session`). Signing key di-wrap dengan
+  `HKDF(unlockKey, "uangku-sign-wrap-v1")`.
 - `prepareLogin(...)` → `LoginPreparation(authKey, …)`; kirim `authKey` ke server; lalu
-  `completeLogin(prep, EncryptedVault)` → `UnlockedSession` (unlockKey + privateKey). Password salah →
-  `IntegrityCheckFailure`.
-- `changeCredentials(session, …)` — re-wrap private key lama, **data preserved**.
-- `resetCredentials(…)` — keypair baru, **data lama tak terbaca** (batasan E2EE jujur).
+  `completeLogin(prep, EncryptedVault(wrappedPrivateKey, publicKey, wrappedSignPrivateKey, signPublicKey))`
+  → `UnlockedSession` (unlockKey, kedua private key, dan public key yang sudah dicek). Password salah →
+  `IntegrityCheckFailure`; `public_key` atau `sign_public_key` dari server bukan pasangan private key-nya →
+  `KeyMismatch`.
+- `iterations` di bawah `KdfParameters.MIN_ITERATIONS` (600 000) ditolak dengan `WeakKdfParameters`
+  (mencegah server menurunkan biaya brute force).
+- Key orang lain (mis. member family sebelum family key di-wrap untuknya):
+  `KeyFingerprint.of(publicKey, base64Decode(signPublicKey))` → `safetyNumber` / `qrPayload` untuk
+  dibandingkan langsung, lalu `KeyPinStore` (TOFU:
+  `Unverified` / `Verified` / `Changed`) dan `requireVerified` sebelum wrap. Key berstatus
+  `Changed` tidak pernah menggantikan pin diam-diam.
+- `changeCredentials(session, …)` — re-wrap kedua private key lama, **data preserved**, fingerprint tetap.
+- `resetCredentials(…)` — kedua keypair baru, **data lama tak terbaca** (batasan E2EE jujur); fingerprint
+  berubah, jadi pemegang pin lain akan melihat `Changed`.
 
 ## DI
 
@@ -129,30 +161,42 @@ diambil dari `POM_URL`.
 **Pemakaian TypeScript:**
 
 ```ts
-import { UangkuCrypto, UangkuCryptoError } from "@uangku/core-crypto";
+import { UangkuCrypto, UangkuCryptoError, EnvelopeContextInput } from "@uangku/core-crypto";
 
 const crypto = new UangkuCrypto();
 
 // Register — secretKey null = generate baru; tampilkan reg.secretKey ke user SEKALI
 const reg = await crypto.prepareRegistration(password, null, crypto.defaultKdfIterations);
 // POST /auth/register { salt: reg.saltBase64, iterations: reg.iterations, auth_key: reg.authKey,
-//                       public_key: reg.publicKeyBase64, wrapped_private_key: reg.wrappedPrivateKeyBase64 }
+//                       public_key: reg.publicKeyBase64, wrapped_private_key: reg.wrappedPrivateKeyBase64,
+//                       sign_public_key: reg.signPublicKeyBase64,
+//                       wrapped_sign_private_key: reg.wrappedSignPrivateKeyBase64 }
 
 // Login
-const { saltBase64, iterations } = await api.authSalt(email);
+const { saltBase64, iterations } = await api.authSalt(email);   // iterations < 600000 → WEAK_KDF_PARAMETERS
 const start = await crypto.prepareLogin(password, secretKey, saltBase64, iterations);
-const { wrappedPrivateKey } = await api.login(email, start.authKey);
+const res = await api.login(email, start.authKey);
 try {
-  const session = await crypto.completeLogin(start.preparation, wrappedPrivateKey); // preparation habis-pakai
-  const amount = await crypto.openEnvelope(session, envelopeJson);
-  // logout:
-  session.destroy();
+  // preparation habis-pakai; kedua public key dicek terhadap private key-nya (KEY_MISMATCH kalau ditukar server)
+  const session = await crypto.completeLogin(start.preparation,
+    res.wrapped_private_key, res.public_key, res.wrapped_sign_private_key, res.sign_public_key);
+
+  // Tulis: id record dibuat klien, revision 1 saat create
+  const walletId = globalThis.crypto.randomUUID();   // UUID v4 lowercase
+  const ctx = new EnvelopeContextInput("wallets", walletId, "amount", walletId, 1);
+  const amountJson = await crypto.sealEnvelope(session, userId, session.publicKeyBase64, ctx, "150000");
+  // POST /wallet { id: walletId, name: …, amount: amountJson }
+
+  // Baca: konteks dihitung sendiri, sign key penulis dari pin lokal (bukan dari respons ini)
+  const writer = await crypto.envelopeSigner(wallet.amount);
+  const amount = await crypto.openEnvelope(session, wallet.amount,
+    new EnvelopeContextInput("wallets", wallet.id, "amount", wallet.id, wallet.revision), pinnedSignKey(writer));
+
+  session.destroy();   // logout
 } catch (e) {
   if (e instanceof UangkuCryptoError && e.code === "INTEGRITY_CHECK_FAILURE") { /* password/secret key salah */ }
+  if (e instanceof UangkuCryptoError && e.code === "SIGNATURE_INVALID") { /* dipalsukan, dipindah, atau revisi salah */ }
 }
-
-// Enkripsi field finansial
-const envelopeJson = await crypto.sealEnvelope(publicKeyBase64, "150000"); // {"v":2,"ek":…,"ct":…}
 ```
 
 - Semua method → `Promise`. Biner lewat string base64; `SecretBytes`/`ByteArray` tidak diekspor.
@@ -163,10 +207,15 @@ const envelopeJson = await crypto.sealEnvelope(publicKeyBase64, "150000"); // {"
 - Error: reject dengan `UangkuCryptoError` (subclass `Error`) ber-`code`: `INTEGRITY_CHECK_FAILURE`,
   `UNSUPPORTED_VERSION`, `INVALID_CIPHERTEXT_FORMAT`, `INVALID_SECRET_KEY_FORMAT`, `ENCRYPTION_FAILURE`,
   `DECRYPTION_FAILURE`, `KEY_GENERATION_FAILURE`, `KEY_DERIVATION_FAILURE`, `NOT_AVAILABLE`,
+  `KEY_MISMATCH`, `WEAK_KDF_PARAMETERS`, `UNTRUSTED_KEY`, `SIGNATURE_INVALID`, `INVALID_ENVELOPE_CONTEXT`,
   `SESSION_DESTROYED`, `INVALID_ARGUMENT`, `UNKNOWN`. Pesan tidak memuat password/kunci/plaintext;
   `cause` sengaja tidak dilampirkan.
-- Facade membangun graf sendiri (tanpa Koin): `DefaultAccountCrypto(Pbkdf2HkdfKeyDerivationEngine(),
-  RsaOaepCryptor(), AesGcmCipher())` + `HybridEnvelopeCryptor(rsa, aes)`.
+- `keyFingerprint(publicKeyBase64, signPublicKeyBase64)` → `{ safetyNumber, qrPayload }` untuk verifikasi
+  key orang lain. Web tidak punya pin store aman; app menyimpan hasil verifikasinya sendiri.
+- Envelope: `sealEnvelope(session, userId, recipientPublicKey, context, plaintext)`,
+  `openEnvelope(session, json, context, signerPublicKey)`, `envelopeSigner(json)` → `kid`.
+- Facade membangun graf sendiri (tanpa Koin): `DefaultAccountCrypto(...)` + `HybridEnvelopeCryptor(rsa, aes)`
+  (signer default `EcdsaSigner()`).
 
 **Batasan zeroization (jujur).** `destroy()` menolkan `ByteArray` Kotlin (unlockKey, PEM private key).
 Yang **tidak** bisa dijamin terhapus: string password & Secret Key (immutable, dikelola GC — baik milik
@@ -234,11 +283,17 @@ Hapus pin itu begitu `kotlin` di catalog ≥ 2.3.20. Target JS juga menambah pub
 ./gradlew :libs:core_crypto:allTests
 ```
 
-`jsBrowserTest` butuh Chrome (Karma); opsional.
+`jsBrowserTest` butuh Chrome (Karma, `CHROME_BIN`); opsional.
 
-Fixture `KdfVectors.kt` (di-generate dari `kdf-vectors.json`) mengunci byte-identity Set A–E:
+Fixture `KdfVectors.kt` (di-generate dari `php artisan uangku:kdf-vectors`) mengunci byte-identity Set A–F:
 `unlockKey`/`authKey` @600k, konvergensi NFC/NFD, `salt=null`==`salt=""`, buka container/PEM/envelope
 buatan PHP. Gate ini = penutup kelas bug "Blocker #1" (derivasi klien ≠ server).
+
+Set F (`EnvelopeV3VectorTest`): AAD kanonik dan konteks yang ditolak sama dengan PHP, layout pesan yang
+ditandatangani, tanda tangan PHP lolos verifikasi di sini (dan sebaliknya), `wrapped_sign_private_key` PHP
+terbuka dengan HKDF yang sama, dan tujuh envelope rusak (revisi mundur, record/field lain, `kid` lain, bit
+`ct`/`ek`/`sig` dibalik) ditolak. `ek` Set F hanya byte pengisi (PHP tak punya OAEP-SHA256), jadi langkah RSA
+diuji round-trip di `HybridEnvelopeTest` saja.
 
 > **Status iOS:** kode compile+link di Kotlin/Native; eksekusi test iOS-simulator menunggu iOS runtime
 > terinstall. `KeychainSecureStorage` memanggil Keychain asli (bukan lagi HashMap) tapi perilaku

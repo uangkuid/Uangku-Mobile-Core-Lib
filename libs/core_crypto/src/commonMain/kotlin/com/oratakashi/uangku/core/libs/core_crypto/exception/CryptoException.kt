@@ -53,6 +53,41 @@ sealed class CryptoException(message: String, cause: Throwable? = null) :
     data class UnsupportedVersion(val version: Int) :
         CryptoException("Unsupported version: $version")
 
+    /**
+     * The `public_key` the server returned is not the public half of the private key the user's
+     * own credentials unwrapped. Either the server substituted a key (so data sealed to it would
+     * go to someone else) or the stored account is corrupt. Never seal data to that key.
+     */
+    data object KeyMismatch :
+        CryptoException("Public key does not match the account's private key")
+
+    /**
+     * A KDF iteration count below [minimum]. A server could hand out a low count from
+     * `/auth/salt` to make a stolen authKey cheaper to brute-force, so it is refused.
+     */
+    data class WeakKdfParameters(val iterations: Int, val minimum: Int) :
+        CryptoException("KDF iterations $iterations are below the minimum $minimum")
+
+    /**
+     * Another user's public key may not be used yet: it was never verified out of band, or it
+     * changed since it was pinned (see `identity.KeyPinStore`). Carries a reason, never the key.
+     */
+    data class UntrustedKey(val reason: String) :
+        CryptoException("Untrusted public key: $reason")
+
+    /**
+     * An envelope's signature does not verify against the signer key the caller resolved for its
+     * `kid`, for the context the caller computed. The envelope was forged, moved to another
+     * record/field, rolled back to another revision, or signed by someone else. Nothing was
+     * decrypted.
+     */
+    data object SignatureInvalid :
+        CryptoException("Envelope signature is invalid for this context")
+
+    /** An envelope context part breaks its canonical rule (e.g. not a lowercase UUID). Carries the part name. */
+    data class InvalidEnvelopeContext(val part: String) :
+        CryptoException("Invalid envelope context: $part")
+
     /** The requested algorithm is not available from the resolved cryptography provider. */
     data class NotAvailable(val algorithm: String? = null, val rootCause: Throwable? = null) :
         CryptoException(

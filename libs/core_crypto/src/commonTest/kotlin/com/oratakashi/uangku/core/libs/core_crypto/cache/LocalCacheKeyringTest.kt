@@ -29,7 +29,7 @@ class LocalCacheKeyringTest {
     private val iterations = 1000
     private val cipher = AesGcmCipher()
     private val engine = Pbkdf2HkdfKeyDerivationEngine()
-    private val account = DefaultAccountCrypto(engine, RsaOaepCryptor(), cipher)
+    private val account = DefaultAccountCrypto(engine, RsaOaepCryptor(), cipher, minimumIterations = iterations)
     private val keyring = LocalCacheKeyring(cipher)
 
     private suspend fun register(password: String = "pw") =

@@ -20,7 +20,17 @@ import com.oratakashi.uangku.core.libs.core_crypto.account.UnlockedSession as Co
 class UnlockedSession internal constructor(internal val core: CoreUnlockedSession) {
 
     /** True once [destroy] has run; every method receiving this handle will then reject. */
-    val isDestroyed: Boolean get() = core.unlockKey.isDestroyed || core.privateKeyPem.isDestroyed
+    val isDestroyed: Boolean
+        get() = core.unlockKey.isDestroyed || core.privateKeyPem.isDestroyed || core.signPrivateKeyDer.isDestroyed
+
+    /**
+     * The account's own public key (`base64(PEM SPKI)`), verified against the private key at
+     * login. Seal the user's own data to this, not to a `public_key` from a later response.
+     */
+    val publicKeyBase64: String get() = core.publicKeyBase64
+
+    /** The account's own signing public key (`base64(SPKI DER)`), verified at login. */
+    val signPublicKeyBase64: String get() = core.signPublicKeyBase64
 
     /** Zeroizes the held secrets. Idempotent. */
     fun destroy() = core.destroy()
