@@ -10,6 +10,7 @@ import com.oratakashi.uangku.core.libs.core_crypto.cache.LocalCacheKeyring
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.AesGcmCipher
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.SealedData
 import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
+import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.EnvelopeContext
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCodec
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCryptor
@@ -175,11 +176,17 @@ class UangkuCrypto {
      * Fingerprint of another user's keys — [publicKeyBase64] (`public_key`) and
      * [signPublicKeyBase64] (`sign_public_key`) — to compare out of band before trusting them
      * (e.g. before wrapping the family key to them, or accepting envelopes they signed). The web
-     * has no secure pin storage, so the app keeps the comparison result itself. An unparseable
-     * key rejects with `DECRYPTION_FAILURE`.
+     * has no secure pin storage, so the app keeps the comparison result itself. Both keys are
+     * required: a missing, non-base64 or unparseable key rejects with `DECRYPTION_FAILURE`.
      */
     fun keyFingerprint(publicKeyBase64: String, signPublicKeyBase64: String): Promise<KeyFingerprintResult> = launch {
-        val fingerprint = KeyFingerprint.of(publicKeyBase64, EncodingUtils.decodeBase64(signPublicKeyBase64))
+        // An empty signing key would silently give an encryption-key-only fingerprint.
+        val signPublicKey = try {
+            EncodingUtils.decodeBase64(signPublicKeyBase64).also { require(it.isNotEmpty()) { "Missing signing key" } }
+        } catch (e: Throwable) {
+            throw CryptoException.DecryptionFailure(e)
+        }
+        val fingerprint = KeyFingerprint.of(publicKeyBase64, signPublicKey)
         KeyFingerprintResult(fingerprint.safetyNumber, fingerprint.qrPayload)
     }
 

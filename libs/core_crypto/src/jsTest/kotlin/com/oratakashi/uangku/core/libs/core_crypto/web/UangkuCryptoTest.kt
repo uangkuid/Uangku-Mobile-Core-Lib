@@ -268,6 +268,11 @@ class UangkuCryptoTest {
             "DECRYPTION_FAILURE",
             rejectionOf(crypto.keyFingerprint(KdfVectors.setDPublicKeyB64.drop(8), a.signPublicKeyBase64)).code,
         )
+        // The signing key is required and must be a P-256 SPKI: missing, non-base64 and
+        // malformed DER all reject the same way, never as an RSA-only fingerprint.
+        listOf("", "not base64!", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=").forEach { bad ->
+            assertEquals("DECRYPTION_FAILURE", rejectionOf(crypto.keyFingerprint(a.publicKeyBase64, bad)).code, bad)
+        }
         listOf(a.session, b.session).forEach { it.destroy() }
     }
 
