@@ -19,18 +19,21 @@ object HybridEnvelopeCodec {
     @Serializable
     private class EnvelopeDto(
         @SerialName("v") val v: Int,
+        @SerialName("kid") val kid: String? = null,
         @SerialName("ek") val ek: String? = null,
         @SerialName("ct") val ct: String? = null,
+        @SerialName("sig") val sig: String? = null,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun encode(envelope: HybridEnvelope): String =
-        json.encodeToString(EnvelopeDto(envelope.version, envelope.encryptedKey, envelope.ciphertext))
+    fun encode(envelope: HybridEnvelope): String = json.encodeToString(
+        EnvelopeDto(envelope.version, envelope.signerId, envelope.encryptedKey, envelope.ciphertext, envelope.signature),
+    )
 
     /**
-     * @throws CryptoException.InvalidCiphertextFormat on malformed JSON or missing `ek`/`ct`.
-     * @throws CryptoException.UnsupportedVersion if `v` is not [HybridEnvelope.VERSION].
+     * @throws CryptoException.InvalidCiphertextFormat on malformed JSON or a missing field.
+     * @throws CryptoException.UnsupportedVersion if `v` is not [HybridEnvelope.VERSION] (v2 included).
      */
     fun decode(text: String): HybridEnvelope {
         val dto = try {
@@ -39,8 +42,10 @@ object HybridEnvelopeCodec {
             throw CryptoException.InvalidCiphertextFormat("malformed envelope JSON")
         }
         if (dto.v != HybridEnvelope.VERSION) throw CryptoException.UnsupportedVersion(dto.v)
+        val kid = dto.kid ?: throw CryptoException.InvalidCiphertextFormat("missing 'kid'")
         val ek = dto.ek ?: throw CryptoException.InvalidCiphertextFormat("missing 'ek'")
         val ct = dto.ct ?: throw CryptoException.InvalidCiphertextFormat("missing 'ct'")
-        return HybridEnvelope(dto.v, ek, ct)
+        val sig = dto.sig ?: throw CryptoException.InvalidCiphertextFormat("missing 'sig'")
+        return HybridEnvelope(dto.v, kid, ek, ct, sig)
     }
 }

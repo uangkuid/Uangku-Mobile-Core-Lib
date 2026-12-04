@@ -21,6 +21,14 @@ class KdfParameters(val salt: ByteArray, val iterations: Int = DEFAULT_ITERATION
 
     companion object {
         const val DEFAULT_ITERATIONS = 600_000
+
+        /**
+         * The lowest count the account facade accepts, from the server (`/auth/salt`) or from a
+         * caller. Equal to the default: the backend accepts no other value either, so anything
+         * lower can only come from a downgrade attempt or a bug.
+         */
+        const val MIN_ITERATIONS = DEFAULT_ITERATIONS
+
         const val SALT_SIZE_BYTES = 16
     }
 }

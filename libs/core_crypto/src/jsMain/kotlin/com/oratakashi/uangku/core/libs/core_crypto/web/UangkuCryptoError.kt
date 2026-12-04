@@ -11,7 +11,10 @@ import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
  * Codes: `INTEGRITY_CHECK_FAILURE` (wrong password/Secret Key, or tampered data — GCM cannot tell
  * them apart), `UNSUPPORTED_VERSION`, `INVALID_CIPHERTEXT_FORMAT`, `INVALID_SECRET_KEY_FORMAT`,
  * `ENCRYPTION_FAILURE`, `DECRYPTION_FAILURE`, `KEY_GENERATION_FAILURE`, `KEY_DERIVATION_FAILURE`,
- * `NOT_AVAILABLE`, `SESSION_DESTROYED`, `INVALID_ARGUMENT`, `UNKNOWN`.
+ * `NOT_AVAILABLE`, `KEY_MISMATCH` (the server's `public_key` is not the account's own — do not
+ * seal to it), `WEAK_KDF_PARAMETERS` (iteration count below the minimum), `UNTRUSTED_KEY`,
+ * `SIGNATURE_INVALID` (envelope forged, moved, rolled back, or signed by someone else — nothing
+ * was decrypted), `INVALID_ENVELOPE_CONTEXT`, `SESSION_DESTROYED`, `INVALID_ARGUMENT`, `UNKNOWN`.
  *
  * The message never contains a password, key or plaintext: [CryptoException] messages are
  * non-sensitive by design, and anything else is replaced by a fixed text. No `cause` is attached,
@@ -50,4 +53,9 @@ private fun codeOf(e: CryptoException): String = when (e) {
     is CryptoException.InvalidCiphertextFormat -> "INVALID_CIPHERTEXT_FORMAT"
     is CryptoException.UnsupportedVersion -> "UNSUPPORTED_VERSION"
     is CryptoException.NotAvailable -> "NOT_AVAILABLE"
+    is CryptoException.KeyMismatch -> "KEY_MISMATCH"
+    is CryptoException.WeakKdfParameters -> "WEAK_KDF_PARAMETERS"
+    is CryptoException.UntrustedKey -> "UNTRUSTED_KEY"
+    is CryptoException.SignatureInvalid -> "SIGNATURE_INVALID"
+    is CryptoException.InvalidEnvelopeContext -> "INVALID_ENVELOPE_CONTEXT"
 }

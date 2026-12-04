@@ -18,7 +18,11 @@ interface AccountCrypto {
         iterations: Int = KdfParameters.DEFAULT_ITERATIONS,
     ): RegistrationMaterial
 
-    /** Login step 1: derives the authKey from the salt challenge. */
+    /**
+     * Login step 1: derives the authKey from the salt challenge.
+     * @throws CryptoException.WeakKdfParameters if the server asks for fewer than
+     *   [KdfParameters.MIN_ITERATIONS] iterations (a downgrade attempt).
+     */
     suspend fun prepareLogin(
         password: String,
         secretKey: UangkuSecretKey,
@@ -26,8 +30,11 @@ interface AccountCrypto {
     ): LoginPreparation
 
     /**
-     * Login step 2: unwraps the private key with the unlockKey from [preparation].
+     * Login step 2: unwraps the private key with the unlockKey from [preparation], then checks
+     * that the vault's public key belongs to it.
      * @throws CryptoException.IntegrityCheckFailure if the credentials were wrong.
+     * @throws CryptoException.KeyMismatch if the server's `public_key` or `sign_public_key` is not
+     *   the account's own.
      */
     suspend fun completeLogin(preparation: LoginPreparation, vault: EncryptedVault): UnlockedSession
 

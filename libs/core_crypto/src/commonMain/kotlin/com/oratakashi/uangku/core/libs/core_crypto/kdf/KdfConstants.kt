@@ -9,6 +9,9 @@ internal object KdfConstants {
     const val INFO_SECRET_KEY = "uangku-secretkey-v1"
     const val INFO_AUTH = "uangku-auth-v1"
 
+    /** Key that wraps the signing private key as `wrapped_sign_private_key` (§4.3). */
+    const val INFO_SIGN_WRAP = "uangku-sign-wrap-v1"
+
     /**
      * Device-local only — NOT part of the backend contract. Derives the key that wraps the local
      * cache key ([com.oratakashi.uangku.core.libs.core_crypto.cache.LocalCacheKeyring]); the
