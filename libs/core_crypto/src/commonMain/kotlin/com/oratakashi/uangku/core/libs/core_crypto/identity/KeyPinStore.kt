@@ -58,6 +58,8 @@ class KeyPinStore(private val storage: SecureStorage) {
         val pinned = read(userId)
         if (pinned != null && pinned.second != fingerprint) throw CryptoException.UntrustedKey("changed")
         write(userId, KeyTrust.Verified, fingerprint)
+        // A signing key retained for this exact key pair is now verified too.
+        writeArchive(userId, readArchive(userId).map { if (it.fingerprint == fingerprint) it.copy(trust = KeyTrust.Verified) else it })
     }
 
     /**
@@ -88,17 +90,20 @@ class KeyPinStore(private val storage: SecureStorage) {
      * verifiable on this device after they reset their password (new signing key), and so this
      * device can re-seal them (`HybridEnvelopeCryptor.reseal`, `docs/encryption.md` §7.3).
      *
-     * Only a key whose fingerprint (with [publicKeyBase64]) is the current pin, verified or not, is
-     * retained: a key the server swapped in shows as [KeyTrust.Changed] and is never kept. Call it
-     * whenever a user's keys are pinned or checked; retaining a key twice changes nothing.
+     * Only a key whose fingerprint (with [publicKeyBase64]) is the current pin is retained, with
+     * that pin's trust: a key the server swapped in shows as [KeyTrust.Changed] and is never kept.
+     * A key retained while [KeyTrust.Unverified] becomes [KeyTrust.Verified] once its fingerprint is
+     * verified ([markVerified]). Call it whenever a user's keys are pinned or checked; retaining a
+     * key again only ever raises its trust.
      *
      * @return true if the key matches the pin (and is retained).
      */
     suspend fun retainSignKey(userId: String, publicKeyBase64: String, signPublicKeyBase64: String): Boolean {
         val fingerprint = KeyFingerprint.of(publicKeyBase64, decodeSignKey(signPublicKeyBase64))
         return lock.withLock {
-            if (checkLocked(userId, fingerprint) == KeyTrust.Changed) return@withLock false
-            archive(userId, signPublicKeyBase64)
+            val trust = checkLocked(userId, fingerprint)
+            if (trust == KeyTrust.Changed) return@withLock false
+            archive(userId, RetainedKey(trust, fingerprint, signPublicKeyBase64))
             true
         }
     }
@@ -114,30 +119,71 @@ class KeyPinStore(private val storage: SecureStorage) {
         val fingerprint = KeyFingerprint.of(publicKeyBase64, decodeSignKey(signPublicKeyBase64))
         lock.withLock {
             write(userId, KeyTrust.Verified, fingerprint)
-            archive(userId, signPublicKeyBase64)
+            archive(userId, RetainedKey(KeyTrust.Verified, fingerprint, signPublicKeyBase64))
         }
     }
 
     /**
-     * Every signing key retained for [userId] (current and earlier ones), newest last: the
-     * candidates for `HybridEnvelopeCryptor.openWithAnyKey` / `reseal`.
+     * Signing keys retained for [userId] (current and earlier ones), oldest first: the candidates
+     * for `HybridEnvelopeCryptor.openWithAnyKey` / `reseal`.
+     *
+     * By default only [KeyTrust.Verified] keys: re-sealing puts a fresh signature on what the old
+     * key signed, so the old key must be one this device verified (or the account's own, see
+     * [pinOwnKeys]). [includeUnverified] adds first-use keys, for callers whose reading policy
+     * accepts them; never use those to re-seal.
+     *
+     * Keys are never evicted: a dropped key could be the last way to verify a record that was not
+     * re-sealed yet. Resets per person are rare, so the list stays short.
      */
-    suspend fun retainedSignKeys(userId: String): List<String> = lock.withLock { readArchive(userId) }
+    suspend fun retainedSignKeys(userId: String, includeUnverified: Boolean = false): List<String> = lock.withLock {
+        readArchive(userId)
+            .filter { includeUnverified || it.trust == KeyTrust.Verified }
+            .map { it.signPublicKeyBase64 }
+    }
 
-    /** Forgets the pin and the retained signing keys of [userId] (e.g. they left the family). */
+    /**
+     * Forgets the pin and the retained signing keys of [userId] (e.g. they left the family).
+     *
+     * The retained keys go first: if storage fails in between, the pin remains and no key is left
+     * behind without it (a peer that looks new never comes with old keys).
+     */
     suspend fun forget(userId: String) = lock.withLock {
-        storage.remove(key(userId))
         storage.remove(archiveKey(userId))
+        storage.remove(key(userId))
     }
 
-    private suspend fun archive(userId: String, signPublicKeyBase64: String) {
+    private data class RetainedKey(val trust: KeyTrust, val fingerprint: KeyFingerprint, val signPublicKeyBase64: String)
+
+    private suspend fun archive(userId: String, entry: RetainedKey) {
         val keys = readArchive(userId)
-        if (signPublicKeyBase64 in keys) return
-        storage.put(archiveKey(userId), (keys + signPublicKeyBase64).takeLast(MAX_RETAINED).joinToString(ARCHIVE_SEPARATOR))
+        val existing = keys.firstOrNull { it.signPublicKeyBase64 == entry.signPublicKeyBase64 && it.fingerprint == entry.fingerprint }
+        when {
+            existing == null -> writeArchive(userId, keys + entry)
+            existing.trust != KeyTrust.Verified && entry.trust == KeyTrust.Verified ->
+                writeArchive(userId, keys.map { if (it === existing) entry else it })
+        }
     }
 
-    private suspend fun readArchive(userId: String): List<String> =
-        storage.get(archiveKey(userId))?.split(ARCHIVE_SEPARATOR)?.filter { it.isNotEmpty() } ?: emptyList()
+    private suspend fun writeArchive(userId: String, keys: List<RetainedKey>) {
+        if (keys.isEmpty()) return
+        storage.put(
+            archiveKey(userId),
+            keys.joinToString(ARCHIVE_SEPARATOR) {
+                it.trust.name + SEPARATOR + EncodingUtils.encodeBase64(it.fingerprint.bytes) + SEPARATOR + it.signPublicKeyBase64
+            },
+        )
+    }
+
+    /** Entries `trust:fingerprint:signKey` (base64 never contains `:` or `,`); unreadable ones are skipped. */
+    private suspend fun readArchive(userId: String): List<RetainedKey> =
+        storage.get(archiveKey(userId))?.split(ARCHIVE_SEPARATOR)?.mapNotNull { entry ->
+            val parts = entry.split(SEPARATOR)
+            if (parts.size != 3) return@mapNotNull null
+            val trust = KeyTrust.entries.firstOrNull { it.name == parts[0] && it != KeyTrust.Changed } ?: return@mapNotNull null
+            val fingerprint = runCatching { KeyFingerprint.fromBytes(EncodingUtils.decodeBase64(parts[1])) }.getOrNull()
+                ?: return@mapNotNull null
+            RetainedKey(trust, fingerprint, parts[2])
+        } ?: emptyList()
 
     private fun decodeSignKey(signPublicKeyBase64: String): ByteArray =
         try {
@@ -175,8 +221,6 @@ class KeyPinStore(private val storage: SecureStorage) {
         const val SEPARATOR = ":"
         const val ARCHIVE_SEPARATOR = ","
 
-        /** Password resets per person are rare; the oldest keys go first past this. */
-        const val MAX_RETAINED = 8
 
         /** Process-wide: pins are few and rarely written, so one lock for every user is enough. */
         val lock = Mutex()

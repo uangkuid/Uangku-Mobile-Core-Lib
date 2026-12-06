@@ -196,14 +196,16 @@ class KeyIdentityTest {
 
         assertTrue(pins.retainSignKey("u", beforeReset.enc, beforeReset.sign))
         assertTrue(pins.retainSignKey("u", beforeReset.enc, beforeReset.sign))
+        pins.markVerified("u", fingerprintOf(beforeReset))
         assertEquals(listOf(beforeReset.sign), pins.retainedSignKeys("u"))
 
         // The reset key is Changed until acknowledged, and is not retained before that.
         assertEquals(false, pins.retainSignKey("u", afterReset.enc, afterReset.sign))
-        assertEquals(listOf(beforeReset.sign), pins.retainedSignKeys("u"))
+        assertEquals(listOf(beforeReset.sign), pins.retainedSignKeys("u", includeUnverified = true))
 
         pins.acceptChange("u", fingerprintOf(afterReset))
         assertTrue(pins.retainSignKey("u", afterReset.enc, afterReset.sign))
+        pins.markVerified("u", fingerprintOf(afterReset))
         assertEquals(listOf(beforeReset.sign, afterReset.sign), pins.retainedSignKeys("u"))
     }
 
@@ -235,6 +237,35 @@ class KeyIdentityTest {
         assertEquals(listOf(beforeReset.sign, afterReset.sign), pins.retainedSignKeys("me"))
     }
 
+    /** Re-sealing vouches for what the old key signed, so a first-use key is not enough. */
+    @Test
+    fun a_first_use_key_is_retained_but_offered_for_resealing_only_once_verified() = runTest {
+        val pins = KeyPinStore(InMemorySecureStorage())
+        val k = keys()
+
+        assertTrue(pins.retainSignKey("u", k.enc, k.sign))
+        assertEquals(emptyList(), pins.retainedSignKeys("u"))
+        assertEquals(listOf(k.sign), pins.retainedSignKeys("u", includeUnverified = true))
+
+        pins.markVerified("u", fingerprintOf(k))
+        assertEquals(listOf(k.sign), pins.retainedSignKeys("u"))
+        // Retaining again never lowers the trust.
+        assertTrue(pins.retainSignKey("u", k.enc, k.sign))
+        assertEquals(listOf(k.sign), pins.retainedSignKeys("u"))
+    }
+
+    /** Resets are rare and a dropped key may be the last verifier of a record: nothing is evicted. */
+    @Test
+    fun retained_keys_are_never_evicted() = runTest {
+        val pins = KeyPinStore(InMemorySecureStorage())
+        // One more than the cap an earlier draft had (8).
+        val all = (1..9).map { keys() }
+
+        for (k in all) pins.pinOwnKeys("me", k.enc, k.sign)
+
+        assertEquals(all.map { it.sign }, pins.retainedSignKeys("me"))
+    }
+
     @Test
     fun forgetting_a_user_drops_their_retained_keys() = runTest {
         val pins = KeyPinStore(InMemorySecureStorage())
@@ -242,7 +273,7 @@ class KeyIdentityTest {
         pins.retainSignKey("u", k.enc, k.sign)
 
         pins.forget("u")
-        assertEquals(emptyList(), pins.retainedSignKeys("u"))
+        assertEquals(emptyList(), pins.retainedSignKeys("u", includeUnverified = true))
     }
 
     @Test

@@ -20,19 +20,24 @@ Kontrak: `Uangku-BE/docs/encryption.md` §7.3 (keputusan: opsi 1, penulis menyeg
 - `KeyPinStore.retainSignKey(userId, pub, signPub)`: menyimpan signing key hanya bila cocok dengan pin (bukan `Changed`).
 - `KeyPinStore.pinOwnKeys(userId, pub, signPub)`: memasang pin key sendiri sebagai `Verified` setelah login, dan key
   lama tetap disimpan.
-- `KeyPinStore.retainedSignKeys(userId)`. `forget()` ikut menghapus key yang disimpan.
-- Storage key baru `SecureStorageKey.SIGN_KEY_ARCHIVE_PREFIX` (maksimal 8 key per user).
+- `KeyPinStore.retainedSignKeys(userId, includeUnverified = false)`: default hanya key `Verified`, karena re-seal
+  mengesahkan ulang isinya. Key yang disimpan saat masih `Unverified` naik ke `Verified` lewat `markVerified`.
+- `forget()` menghapus key yang disimpan lebih dulu, baru pin-nya. Kalau storage gagal di tengah jalan, tidak ada key
+  lama yang tertinggal tanpa pin.
+- Storage key baru `SecureStorageKey.SIGN_KEY_ARCHIVE_PREFIX`, dengan entri `trust:fingerprint:signKey`. Tidak ada
+  batas jumlah dan tidak ada eviction: key yang dibuang bisa jadi satu-satunya cara memverifikasi record yang belum
+  disegel ulang.
 - JS: `resealEnvelope(session, userId, envelopeJson, ctx, retainedSignerKeys[], recipientPub, newCtx)`.
 
 **Test baru:**
 - `HybridEnvelopeTest`: 4 test re-seal dan `openWithAnyKey`.
-- `KeyIdentityTest`: 5 test key yang disimpan.
+- `KeyIdentityTest`: 7 test key yang disimpan (termasuk trust per key dan tanpa eviction).
 - `UangkuCryptoTest` (JS): `resealEnvelope`.
 
 Tidak ada test lama yang diubah.
 
 **Hasil (WSL, JDK 17, 6 Desember 2026):** 0 failure, 0 skipped.
-- `core_crypto`: `testAndroidHostTest` 108, `jsNodeTest` 121, `jsBrowserTest` 121.
+- `core_crypto`: `testAndroidHostTest` 110, `jsNodeTest` 123, `jsBrowserTest` 123.
 - `allTests` semua modul hijau, `compileAndroidDeviceTest` OK.
 - iOS belum dijalankan (butuh macOS).
 ## Fase 3: done (terverifikasi 4 Desember 2026)

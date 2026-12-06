@@ -109,8 +109,9 @@ class HybridEnvelopeCryptor(
      * envelope's `kid` is the re-sealer.
      *
      * Never re-seal what does not verify: signing it would vouch for whatever the server served.
-     * That is why the old signature is checked against [retainedSignerKeysBase64] — keys from the
-     * re-sealer's own pins, never from a server response — and a failure stops everything.
+     * That is why the old signature is checked against [retainedSignerKeysBase64] — verified keys
+     * from the re-sealer's own pins (`KeyPinStore.retainedSignKeys()` with its default, verified
+     * only), never from a server response — and a failure stops everything.
      *
      * @param context where [envelope] lives now (its current revision).
      * @param newContext the same record, table, field and scope, at a revision ≥ [context]'s.
