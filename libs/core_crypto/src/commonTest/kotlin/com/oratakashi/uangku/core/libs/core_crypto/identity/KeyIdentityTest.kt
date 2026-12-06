@@ -279,7 +279,9 @@ class KeyIdentityTest {
     }
 
     @Test
-    fun failure_to_remove_the_archive_leaves_the_pin_intact() = runTest {
+    // Contract change: an interrupted forget() used to leave the Verified pin in place. Now it withholds
+    // trust at once, and the next call finishes the removal, so neither half survives on its own.
+    fun an_interrupted_forget_withholds_trust_and_is_finished_by_the_next_call() = runTest {
         val storage = InMemorySecureStorage()
         val pins = KeyPinStore(storage)
         val key = Keys(KdfVectors.setDPublicKeyB64, signer.generateKeyPair().publicKeyBase64)
@@ -296,8 +298,31 @@ class KeyIdentityTest {
 
         assertFailsWith<SecureStorageException.DeleteFailure> { KeyPinStore(failingStorage).forget("u") }
 
-        assertEquals(KeyTrust.Verified, pins.check("u", fingerprint))
-        assertEquals(listOf(key.sign), pins.retainedSignKeys("u"))
+        assertEquals(
+            "unverified",
+            assertFailsWith<CryptoException.UntrustedKey> { pins.requireVerified("u", fingerprint) }.reason,
+        )
+        assertEquals(emptyList(), pins.retainedSignKeys("u", includeUnverified = true))
+        assertEquals(null, storage.get(SecureStorageKey.SIGN_KEY_ARCHIVE_PREFIX + "u"))
+    }
+
+    @Test
+    fun an_interrupted_forget_never_brings_old_keys_back_under_a_new_pin() = runTest {
+        val storage = InMemorySecureStorage()
+        val pins = KeyPinStore(storage)
+        val old = keys()
+        pins.pinOwnKeys("u", old.enc, old.sign)
+        val failingStorage = object : SecureStorage by storage {
+            override suspend fun remove(key: String) {
+                if (key == SecureStorageKey.SIGN_KEY_ARCHIVE_PREFIX + "u") throw SecureStorageException.DeleteFailure()
+                storage.remove(key)
+            }
+        }
+        assertFailsWith<SecureStorageException.DeleteFailure> { KeyPinStore(failingStorage).forget("u") }
+
+        val fresh = keys()
+        assertTrue(pins.retainSignKey("u", fresh.enc, fresh.sign))
+        assertEquals(listOf(fresh.sign), pins.retainedSignKeys("u", includeUnverified = true))
     }
 
     @Test

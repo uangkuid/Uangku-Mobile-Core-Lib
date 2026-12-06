@@ -114,9 +114,9 @@ class HybridEnvelopeCryptor(
      * only), never from a server response — and a failure stops everything.
      *
      * @param context where [envelope] lives now (its current revision).
-     * @param newContext the same record, table, field and scope, at a revision ≥ [context]'s.
+     * @param newContext the same record, table, field and scope, at a revision > [context]'s.
      * @throws CryptoException.InvalidEnvelopeContext `reseal` if [newContext] points at another
-     *   record/field/scope, `revision` if it goes backwards.
+     *   record/field/scope, `revision` if it does not move forward.
      * @throws CryptoException.SignatureInvalid if no retained key verifies [envelope].
      */
     suspend fun reseal(
@@ -133,7 +133,8 @@ class HybridEnvelopeCryptor(
         ) {
             throw CryptoException.InvalidEnvelopeContext("reseal")
         }
-        if (newContext.revision < context.revision) throw CryptoException.InvalidEnvelopeContext("revision")
+        // Strictly forward: two valid envelopes at one revision could not be told apart by a reader.
+        if (newContext.revision <= context.revision) throw CryptoException.InvalidEnvelopeContext("revision")
 
         val plaintext = openWithAnyKey(privateKeyPem, envelope, context, retainedSignerKeysBase64)
         try {

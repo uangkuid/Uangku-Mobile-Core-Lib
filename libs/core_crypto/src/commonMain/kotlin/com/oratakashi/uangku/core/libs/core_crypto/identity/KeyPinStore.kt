@@ -118,6 +118,7 @@ class KeyPinStore(private val storage: SecureStorage) {
     suspend fun pinOwnKeys(userId: String, publicKeyBase64: String, signPublicKeyBase64: String) {
         val fingerprint = KeyFingerprint.of(publicKeyBase64, decodeSignKey(signPublicKeyBase64))
         lock.withLock {
+            read(userId) // finishes an interrupted forget() before keys are retained again
             write(userId, KeyTrust.Verified, fingerprint)
             archive(userId, RetainedKey(KeyTrust.Verified, fingerprint, signPublicKeyBase64))
         }
@@ -136,6 +137,7 @@ class KeyPinStore(private val storage: SecureStorage) {
      * re-sealed yet. Resets per person are rare, so the list stays short.
      */
     suspend fun retainedSignKeys(userId: String, includeUnverified: Boolean = false): List<String> = lock.withLock {
+        read(userId) // finishes an interrupted forget()
         readArchive(userId)
             .filter { includeUnverified || it.trust == KeyTrust.Verified }
             .map { it.signPublicKeyBase64 }
@@ -144,10 +146,17 @@ class KeyPinStore(private val storage: SecureStorage) {
     /**
      * Forgets the pin and the retained signing keys of [userId] (e.g. they left the family).
      *
-     * The retained keys go first: if storage fails in between, the pin remains and no key is left
-     * behind without it (a peer that looks new never comes with old keys).
+     * The pin is first replaced by a removal marker, then the retained keys and the marker are
+     * deleted. If storage fails after the marker, the user is no longer trusted (no
+     * [requireVerified] passes on a half-removed peer), and the next call that touches this user
+     * finishes the removal before anything else, so old keys never come back under a new pin.
      */
     suspend fun forget(userId: String) = lock.withLock {
+        storage.put(key(userId), FORGETTING)
+        finishForget(userId)
+    }
+
+    private suspend fun finishForget(userId: String) {
         storage.remove(archiveKey(userId))
         storage.remove(key(userId))
     }
@@ -203,6 +212,11 @@ class KeyPinStore(private val storage: SecureStorage) {
 
     private suspend fun read(userId: String): Pair<KeyTrust, KeyFingerprint>? {
         val raw = storage.get(key(userId)) ?: return null
+        if (raw == FORGETTING) {
+            // An interrupted forget(): finish it first, then the user is unknown.
+            finishForget(userId)
+            return null
+        }
         val (trustName, digest) = raw.split(SEPARATOR, limit = 2).takeIf { it.size == 2 } ?: return null
         val trust = KeyTrust.entries.firstOrNull { it.name == trustName } ?: return null
         val bytes = runCatching { EncodingUtils.decodeBase64(digest) }.getOrNull() ?: return null
@@ -221,6 +235,8 @@ class KeyPinStore(private val storage: SecureStorage) {
         const val SEPARATOR = ":"
         const val ARCHIVE_SEPARATOR = ","
 
+        /** Pin value while [forget] is in progress; never a valid `trust:fingerprint` entry. */
+        const val FORGETTING = "Forgetting"
 
         /** Process-wide: pins are few and rarely written, so one lock for every user is enough. */
         val lock = Mutex()

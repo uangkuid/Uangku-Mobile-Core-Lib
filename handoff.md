@@ -15,15 +15,17 @@ Kontrak: `Uangku-BE/docs/encryption.md` §7.3 (keputusan: opsi 1, penulis menyeg
   yang disimpan. `open` sekarang memanggil ini dengan satu key, perilakunya sama.
 - `HybridEnvelopeCryptor.reseal(priv, envelope, context, retainedSignerKeys, recipientPub, newContext, by)`: verifikasi
   dengan key lama, lalu segel ulang untuk revisi berikutnya. Gagal verifikasi menghasilkan `SignatureInvalid` dan tidak
-  ada yang ditandatangani. Pindah record/field/scope ditolak dengan `InvalidEnvelopeContext("reseal")`, revisi mundur
-  dengan `InvalidEnvelopeContext("revision")`.
+  ada yang ditandatangani. Pindah record/field/scope ditolak dengan `InvalidEnvelopeContext("reseal")`. Revisi yang
+  tidak maju (mundur atau **sama**) ditolak dengan `InvalidEnvelopeContext("revision")`, karena pembaca tidak bisa
+  membedakan dua envelope sah pada revisi yang sama.
 - `KeyPinStore.retainSignKey(userId, pub, signPub)`: menyimpan signing key hanya bila cocok dengan pin (bukan `Changed`).
 - `KeyPinStore.pinOwnKeys(userId, pub, signPub)`: memasang pin key sendiri sebagai `Verified` setelah login, dan key
   lama tetap disimpan.
 - `KeyPinStore.retainedSignKeys(userId, includeUnverified = false)`: default hanya key `Verified`, karena re-seal
   mengesahkan ulang isinya. Key yang disimpan saat masih `Unverified` naik ke `Verified` lewat `markVerified`.
-- `forget()` menghapus key yang disimpan lebih dulu, baru pin-nya. Kalau storage gagal di tengah jalan, tidak ada key
-  lama yang tertinggal tanpa pin.
+- `forget()` mula-mula mengganti pin dengan penanda `Forgetting`, lalu menghapus key yang disimpan, lalu penandanya.
+  Kalau storage gagal di tengah jalan, user itu langsung tidak lagi `Verified`. Panggilan berikutnya untuk user itu
+  menuntaskan penghapusan dulu, sehingga key lama tidak pernah muncul lagi di bawah pin baru.
 - Storage key baru `SecureStorageKey.SIGN_KEY_ARCHIVE_PREFIX`, dengan entri `trust:fingerprint:signKey`. Tidak ada
   batas jumlah dan tidak ada eviction: key yang dibuang bisa jadi satu-satunya cara memverifikasi record yang belum
   disegel ulang.

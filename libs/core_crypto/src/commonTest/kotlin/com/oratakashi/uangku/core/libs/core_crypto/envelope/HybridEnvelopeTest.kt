@@ -296,21 +296,27 @@ class HybridEnvelopeTest {
     }
 
     @Test
-    fun reseal_can_change_the_recipient_at_the_same_revision() = runTest {
+    // Contract change: re-sealing at the same revision used to be allowed. Two valid envelopes for one
+    // revision cannot be told apart by a reader (newest revision wins), so a re-seal must move forward.
+    fun reseal_can_change_the_recipient_but_only_at_a_later_revision() = runTest {
         val original = party()
         val recipient = rsa.generateKeyPair()
         val resealer = signer.generateKeyPair()
         val envelope = sealAs(original, original, balance, "150000")
+        val by = EnvelopeSigner(resealerId, resealer.privateKeyDer)
+        val keys = listOf(original.sign.publicKeyBase64)
+        val next = EnvelopeContext("wallets", walletId, "amount", walletId, 5)
 
-        val resealed = cryptor.reseal(
-            original.enc.privateKeyPem, envelope, balance, listOf(original.sign.publicKeyBase64),
-            recipient.publicKeyBase64, balance, EnvelopeSigner(resealerId, resealer.privateKeyDer),
-        )
+        assertEquals("revision", assertFailsWith<CryptoException.InvalidEnvelopeContext> {
+            cryptor.reseal(original.enc.privateKeyPem, envelope, balance, keys, recipient.publicKeyBase64, balance, by)
+        }.part)
+
+        val resealed = cryptor.reseal(original.enc.privateKeyPem, envelope, balance, keys, recipient.publicKeyBase64, next, by)
 
         assertEquals(resealerId, resealed.signerId)
-        assertEquals("150000", cryptor.open(recipient.privateKeyPem, resealed, balance, resealer.publicKeyBase64).decodeToString())
+        assertEquals("150000", cryptor.open(recipient.privateKeyPem, resealed, next, resealer.publicKeyBase64).decodeToString())
         assertFailsWith<CryptoException.SignatureInvalid> {
-            cryptor.open(recipient.privateKeyPem, resealed, balance, original.sign.publicKeyBase64)
+            cryptor.open(recipient.privateKeyPem, resealed, next, original.sign.publicKeyBase64)
         }
     }
 
