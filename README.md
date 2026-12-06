@@ -22,8 +22,10 @@ tidak mengasumsikan struktur app.
 Satu codebase `commonMain` yang sama untuk semua platform:
 
 - Derivasi kunci 2SKD: PBKDF2-HMAC-SHA256 + HKDF-SHA256, dengan normalisasi NFC.
-- AES-256-GCM (`SealedData`, `AesGcmCipher`) dan RSA-OAEP-SHA256 4096.
-- Hybrid envelope (`HybridEnvelopeCryptor`).
+- AES-256-GCM (`SealedData`, `AesGcmCipher`), RSA-OAEP-SHA256 4096, dan ECDSA P-256.
+- Hybrid envelope v3 (`ek`/`ct`/`sig`) dengan konteks sebagai AAD, plus `openWithAnyKey` dan `reseal`
+  untuk rotasi kunci setelah reset password.
+- Identitas dan pinning TOFU (`KeyFingerprint`, `KeyPinStore`).
 - Facade `AccountCrypto` untuk register, login, ganti password, dan reset.
 - `LocalCacheKeyring` untuk kunci cache lokal terenkripsi.
 - `SecureStorage` di atas Android Keystore dan iOS Keychain (Web belum ada).
@@ -102,8 +104,8 @@ docs/                Dokumentasi per modul (Bahasa Indonesia)
 Dokumen lain di root yang berguna:
 
 - [AGENT.md](AGENT.md): aturan kerja untuk AI agent dan kontributor (`CLAUDE.md` adalah symlink ke file ini).
-- [plan.md](plan.md) dan [handoff.md](handoff.md): rencana dan status pekerjaan terakhir (protokol handoff
-  antar agent, lihat AGENT.md).
+- [plan.md](plan.md) dan [handoff.md](handoff.md): rencana dan status pekerjaan hardening Zero-Knowledge
+  `core_crypto` (protokol handoff antar agent, lihat AGENT.md).
 - [encryption.md](encryption.md), [vector-report.md](vector-report.md), [faq-backend.md](faq-backend.md):
   catatan kontrak enkripsi, laporan test vector, dan FAQ backend.
 
