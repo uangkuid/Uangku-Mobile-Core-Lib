@@ -57,9 +57,11 @@ class KeyPinStore(private val storage: SecureStorage) {
     suspend fun markVerified(userId: String, fingerprint: KeyFingerprint) = lock.withLock {
         val pinned = read(userId)
         if (pinned != null && pinned.second != fingerprint) throw CryptoException.UntrustedKey("changed")
-        write(userId, KeyTrust.Verified, fingerprint)
-        // A signing key retained for this exact key pair is now verified too.
+        // A signing key retained for this exact key pair is now verified too. The archive goes first: if
+        // the pin write then fails, requireVerified still refuses (safe), instead of passing for a key the
+        // recovery lookup (retainedSignKeys) would not offer.
         writeArchive(userId, readArchive(userId).map { if (it.fingerprint == fingerprint) it.copy(trust = KeyTrust.Verified) else it })
+        write(userId, KeyTrust.Verified, fingerprint)
     }
 
     /**
@@ -119,8 +121,9 @@ class KeyPinStore(private val storage: SecureStorage) {
         val fingerprint = KeyFingerprint.of(publicKeyBase64, decodeSignKey(signPublicKeyBase64))
         lock.withLock {
             read(userId) // finishes an interrupted forget() before keys are retained again
-            write(userId, KeyTrust.Verified, fingerprint)
+            // Archive before pin, as in markVerified: a Verified pin never exists without its retained key.
             archive(userId, RetainedKey(KeyTrust.Verified, fingerprint, signPublicKeyBase64))
+            write(userId, KeyTrust.Verified, fingerprint)
         }
     }
 
