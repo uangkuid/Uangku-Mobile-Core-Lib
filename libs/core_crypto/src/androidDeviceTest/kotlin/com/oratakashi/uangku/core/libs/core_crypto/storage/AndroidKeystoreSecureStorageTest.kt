@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.oratakashi.uangku.core.libs.core_crypto.exception.SecureStorageException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,6 +18,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.security.KeyStore
 import java.util.Base64
 import java.util.UUID
 import kotlin.random.Random
@@ -51,6 +56,37 @@ class AndroidKeystoreSecureStorageTest {
     fun put_get_round_trip() = runTest {
         storage.put("token", "abc123")
         assertEquals("abc123", storage.get("token"))
+    }
+
+    @Test
+    fun concurrent_first_writes_share_one_key_when_strongbox_is_preferred() = runTest {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val first = AndroidKeystoreSecureStorage(context, prefsName, keyAlias, preferStrongBox = true)
+        val second = AndroidKeystoreSecureStorage(context, prefsName, keyAlias, preferStrongBox = true)
+        try {
+            coroutineScope {
+                val start = CompletableDeferred<Unit>()
+                val writers = listOf(
+                    async {
+                        start.await()
+                        first.put("first", "one")
+                    },
+                    async {
+                        start.await()
+                        second.put("second", "two")
+                    },
+                )
+                start.complete(Unit)
+                writers.awaitAll()
+            }
+
+            // Read through a separate instance after both writes finished. If key creation
+            // replaced the first writer's key, only one of the entries would still decrypt.
+            assertEquals("one", storage.get("first"))
+            assertEquals("two", storage.get("second"))
+        } finally {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(keyAlias)
+        }
     }
 
     @Test

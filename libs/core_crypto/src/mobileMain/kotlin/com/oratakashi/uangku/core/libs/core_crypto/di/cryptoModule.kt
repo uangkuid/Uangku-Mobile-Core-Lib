@@ -7,6 +7,7 @@ import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.RsaOaepCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.AesGcmCipher
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.SymmetricCipher
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCryptor
+import com.oratakashi.uangku.core.libs.core_crypto.identity.KeyPinStore
 import com.oratakashi.uangku.core.libs.core_crypto.kdf.KeyDerivationEngine
 import com.oratakashi.uangku.core.libs.core_crypto.kdf.Pbkdf2HkdfKeyDerivationEngine
 import org.koin.dsl.module
@@ -28,4 +29,7 @@ val cryptoModule = module {
     single<AsymmetricCryptor> { RsaOaepCryptor() }
     single { HybridEnvelopeCryptor(get(), get()) }
     single<AccountCrypto> { DefaultAccountCrypto(get(), get(), get()) }
+
+    // Needs the SecureStorage from secureStorageModule.
+    single { KeyPinStore(get()) }
 }

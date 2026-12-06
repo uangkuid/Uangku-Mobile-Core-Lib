@@ -149,6 +149,8 @@ kotlin {
         androidMain {
             dependencies {
                 implementation(libs.kotlinx.coroutines.android)
+                // CryptographyProvider.JDK(provider): EcdsaSigner pins Conscrypt on devices.
+                implementation(libs.cryptography.provider.jdk)
             }
         }
 

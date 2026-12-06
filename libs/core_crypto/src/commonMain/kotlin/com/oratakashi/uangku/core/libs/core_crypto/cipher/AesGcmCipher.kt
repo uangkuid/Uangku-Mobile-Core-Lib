@@ -19,28 +19,31 @@ class AesGcmCipher(
     private val provider: CryptographyProvider = CryptographyProvider.Default,
 ) : SymmetricCipher {
 
-    override suspend fun seal(key: SecretBytes, plaintext: ByteArray): SealedData =
+    override suspend fun seal(key: SecretBytes, plaintext: ByteArray, aad: ByteArray?): SealedData =
         withContext(Dispatchers.Default) {
             val aesKey = decodeKey(key)
             val output = try {
-                aesKey.cipher().encrypt(plaintext)
+                aesKey.cipher().encrypt(plaintext, aad.orNullIfEmpty())
             } catch (e: Throwable) {
                 throw CryptoException.EncryptionFailure(e)
             }
             SealedData.fromIvCiphertextTag(output)
         }
 
-    override suspend fun open(key: SecretBytes, sealed: SealedData): ByteArray =
+    override suspend fun open(key: SecretBytes, sealed: SealedData, aad: ByteArray?): ByteArray =
         withContext(Dispatchers.Default) {
             val aesKey = decodeKey(key)
             try {
-                aesKey.cipher().decrypt(sealed.ivCiphertextTag)
+                aesKey.cipher().decrypt(sealed.ivCiphertextTag, aad.orNullIfEmpty())
             } catch (e: Throwable) {
                 // Container is already structurally valid (SealedData.fromRaw), so a failure
                 // here is a tag mismatch — wrong key or tampered data. GCM cannot tell them apart.
                 throw CryptoException.IntegrityCheckFailure(e)
             }
         }
+
+    /** GCM treats empty and absent AAD identically; null keeps every provider on its no-AAD path. */
+    private fun ByteArray?.orNullIfEmpty(): ByteArray? = this?.takeIf { it.isNotEmpty() }
 
     private suspend fun decodeKey(key: SecretBytes): AES.GCM.Key =
         try {

@@ -10,7 +10,10 @@ It defines the shipped contract that `libs/core_crypto` implements:
 - 2SKD: `PBKDF2-HMAC-SHA256(600k)` + `HKDF-SHA256` + XOR → `unlockKey`, then `authKey`
 - AES-256-GCM container `ver(0x02)‖iv(12)‖ct‖tag(16)`, base64
 - RSA-OAEP-SHA256, 4096-bit (`public_key` = `base64(PEM SPKI)`, private key = PKCS#8 PEM)
-- Hybrid envelope `{v, ek, ct}` for financial fields and family key wrapping
+- ECDSA P-256/SHA-256 signing keypair per user (`sign_public_key` = `base64(SPKI DER)`, raw `r‖s`
+  signatures), private key wrapped under `HKDF(unlockKey, "uangku-sign-wrap-v1")`
+- Envelope v3 `{v:3, kid, ek, ct, sig}` for financial fields and family key wrapping: AES-GCM with the
+  record's context as AAD, signed by the writer (backend §4.3). v2 `{v, ek, ct}` is rejected.
 
 For the client-side implementation notes, see [`docs/core_crypto.md`](docs/core_crypto.md).
 
