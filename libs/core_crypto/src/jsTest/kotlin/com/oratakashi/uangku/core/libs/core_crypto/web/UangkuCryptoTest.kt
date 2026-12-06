@@ -180,6 +180,22 @@ class UangkuCryptoTest {
     }
 
     @Test
+    fun zero_revision_is_rejected_by_envelope_operations() = runTest(timeout = timeout) {
+        val reg = crypto.prepareRegistration("pw", null, iterations).await()
+        try {
+            val envelope = seal(reg.session, "150000").await()
+
+            assertEquals("INVALID_ENVELOPE_CONTEXT", rejectionOf(seal(reg.session, "150000", 0)).code)
+            assertEquals(
+                "INVALID_ENVELOPE_CONTEXT",
+                rejectionOf(open(reg.session, envelope, reg.signPublicKeyBase64, revision = 0)).code,
+            )
+        } finally {
+            reg.session.destroy()
+        }
+    }
+
+    @Test
     fun cache_key_seals_chunks_and_survives_a_simulated_reload() = runTest(timeout = timeout) {
         val reg = crypto.prepareRegistration("pw", null, iterations).await()
         val created = crypto.createCacheKey(reg.session).await()

@@ -3,7 +3,10 @@ package com.oratakashi.uangku.core.libs.core_crypto.identity
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.RsaOaepCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
 import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
+import com.oratakashi.uangku.core.libs.core_crypto.exception.SecureStorageException
 import com.oratakashi.uangku.core.libs.core_crypto.storage.InMemorySecureStorage
+import com.oratakashi.uangku.core.libs.core_crypto.storage.SecureStorage
+import com.oratakashi.uangku.core.libs.core_crypto.storage.SecureStorageKey
 import com.oratakashi.uangku.core.libs.core_crypto.support.KdfVectors
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -255,6 +258,48 @@ class KeyIdentityTest {
     }
 
     /** Resets are rare and a dropped key may be the last verifier of a record: nothing is evicted. */
+    @Test
+    fun verifying_a_replacement_key_does_not_promote_older_unverified_keys() = runTest {
+        val storage = InMemorySecureStorage()
+        val pins = KeyPinStore(storage)
+        val encryptionKey = KdfVectors.setDPublicKeyB64
+        val previous = Keys(encryptionKey, signer.generateKeyPair().publicKeyBase64)
+        val replacement = Keys(encryptionKey, signer.generateKeyPair().publicKeyBase64)
+
+        assertTrue(pins.retainSignKey("u", previous.enc, previous.sign))
+        val replacementFingerprint = fingerprintOf(replacement)
+        pins.acceptChange("u", replacementFingerprint)
+        assertTrue(pins.retainSignKey("u", replacement.enc, replacement.sign))
+        pins.markVerified("u", replacementFingerprint)
+
+        val reloaded = KeyPinStore(storage)
+        assertEquals(KeyTrust.Verified, reloaded.check("u", replacementFingerprint))
+        assertEquals(listOf(replacement.sign), reloaded.retainedSignKeys("u"))
+        assertEquals(listOf(previous.sign, replacement.sign), reloaded.retainedSignKeys("u", includeUnverified = true))
+    }
+
+    @Test
+    fun failure_to_remove_the_archive_leaves_the_pin_intact() = runTest {
+        val storage = InMemorySecureStorage()
+        val pins = KeyPinStore(storage)
+        val key = Keys(KdfVectors.setDPublicKeyB64, signer.generateKeyPair().publicKeyBase64)
+        val fingerprint = fingerprintOf(key)
+        pins.pinOwnKeys("u", key.enc, key.sign)
+        val failingStorage = object : SecureStorage by storage {
+            override suspend fun remove(key: String) {
+                if (key == SecureStorageKey.SIGN_KEY_ARCHIVE_PREFIX + "u") {
+                    throw SecureStorageException.DeleteFailure()
+                }
+                storage.remove(key)
+            }
+        }
+
+        assertFailsWith<SecureStorageException.DeleteFailure> { KeyPinStore(failingStorage).forget("u") }
+
+        assertEquals(KeyTrust.Verified, pins.check("u", fingerprint))
+        assertEquals(listOf(key.sign), pins.retainedSignKeys("u"))
+    }
+
     @Test
     fun retained_keys_are_never_evicted() = runTest {
         val pins = KeyPinStore(InMemorySecureStorage())

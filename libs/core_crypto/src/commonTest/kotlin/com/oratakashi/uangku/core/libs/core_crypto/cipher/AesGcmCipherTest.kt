@@ -22,6 +22,28 @@ class AesGcmCipherTest {
     }
 
     @Test
+    fun nonempty_aad_must_match_byte_for_byte() = runTest {
+        val aad = "wallets|amount|4".encodeToByteArray()
+        val sealed = cipher.seal(key(), plaintext, aad)
+        assertContentEquals(plaintext, cipher.open(key(), sealed, aad.copyOf()))
+
+        for (differentAad in listOf(null, byteArrayOf(), "wallets|amount|5".encodeToByteArray())) {
+            assertFailsWith<CryptoException.IntegrityCheckFailure> {
+                cipher.open(key(), sealed, differentAad)
+            }
+        }
+    }
+
+    @Test
+    fun absent_and_empty_aad_are_interchangeable() = runTest {
+        val withoutAad = cipher.seal(key(), plaintext)
+        val withEmptyAad = cipher.seal(key(), plaintext, byteArrayOf())
+
+        assertContentEquals(plaintext, cipher.open(key(), withoutAad, byteArrayOf()))
+        assertContentEquals(plaintext, cipher.open(key(), withEmptyAad))
+    }
+
+    @Test
     fun container_layout_is_ver_iv_ct_tag() = runTest {
         val pt = "hello".encodeToByteArray()
         val sealed = cipher.seal(key(), pt)

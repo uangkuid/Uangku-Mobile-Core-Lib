@@ -296,6 +296,25 @@ class HybridEnvelopeTest {
     }
 
     @Test
+    fun reseal_can_change_the_recipient_at_the_same_revision() = runTest {
+        val original = party()
+        val recipient = rsa.generateKeyPair()
+        val resealer = signer.generateKeyPair()
+        val envelope = sealAs(original, original, balance, "150000")
+
+        val resealed = cryptor.reseal(
+            original.enc.privateKeyPem, envelope, balance, listOf(original.sign.publicKeyBase64),
+            recipient.publicKeyBase64, balance, EnvelopeSigner(resealerId, resealer.privateKeyDer),
+        )
+
+        assertEquals(resealerId, resealed.signerId)
+        assertEquals("150000", cryptor.open(recipient.privateKeyPem, resealed, balance, resealer.publicKeyBase64).decodeToString())
+        assertFailsWith<CryptoException.SignatureInvalid> {
+            cryptor.open(recipient.privateKeyPem, resealed, balance, original.sign.publicKeyBase64)
+        }
+    }
+
+    @Test
     fun reseal_stays_on_the_same_record_and_never_goes_back() = runTest {
         val family = party()
         val writer = party()
