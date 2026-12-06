@@ -356,6 +356,34 @@ class KeyIdentityTest {
     }
 
     @Test
+    fun a_failed_archive_write_leaves_the_key_unverified_everywhere() = runTest {
+        val storage = InMemorySecureStorage()
+        val pins = KeyPinStore(storage)
+        fun failingArchive(userId: String) = KeyPinStore(object : SecureStorage by storage {
+            override suspend fun put(key: String, value: String) {
+                if (key == SecureStorageKey.SIGN_KEY_ARCHIVE_PREFIX + userId) throw SecureStorageException.WriteFailure()
+                storage.put(key, value)
+            }
+        })
+
+        val own = keys()
+        assertFailsWith<SecureStorageException.WriteFailure> { failingArchive("u").pinOwnKeys("u", own.enc, own.sign) }
+        assertFailsWith<CryptoException.UntrustedKey> { pins.requireVerified("u", fingerprintOf(own)) }
+        assertEquals(emptyList(), pins.retainedSignKeys("u"))
+
+        val peer = keys()
+        val peerFingerprint = fingerprintOf(peer)
+        assertTrue(pins.retainSignKey("p", peer.enc, peer.sign))
+        assertFailsWith<SecureStorageException.WriteFailure> { failingArchive("p").markVerified("p", peerFingerprint) }
+        assertEquals("unverified", assertFailsWith<CryptoException.UntrustedKey> { pins.requireVerified("p", peerFingerprint) }.reason)
+        assertEquals(emptyList(), pins.retainedSignKeys("p"))
+
+        pins.markVerified("p", peerFingerprint)
+        pins.requireVerified("p", peerFingerprint)
+        assertEquals(listOf(peer.sign), pins.retainedSignKeys("p"))
+    }
+
+    @Test
     fun retained_keys_are_never_evicted() = runTest {
         val pins = KeyPinStore(InMemorySecureStorage())
         // One more than the cap an earlier draft had (8).
