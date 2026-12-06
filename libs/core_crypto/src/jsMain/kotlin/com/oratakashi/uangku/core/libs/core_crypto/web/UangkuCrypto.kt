@@ -232,6 +232,38 @@ class UangkuCrypto {
         ).decodeToString()
     }
 
+    /**
+     * Re-seal (`docs/encryption.md` §7.3) an envelope whose writer has since reset their password:
+     * verifies [envelopeJson] for [context] against any of [retainedSignerKeysBase64] (the writer's
+     * `sign_public_key`s the app kept from its own verified pins, the pre-reset one included),
+     * then seals the same content to [recipientPublicKeyBase64] for [newContext], signed by this
+     * [session] as [userId]. Resolves the new envelope JSON.
+     *
+     * Rejects with `SIGNATURE_INVALID` if no retained key verifies (nothing is re-signed), and
+     * `INVALID_ENVELOPE_CONTEXT` if [newContext] is another record/field/scope or an older revision.
+     */
+    fun resealEnvelope(
+        session: UnlockedSession,
+        userId: String,
+        envelopeJson: String,
+        context: EnvelopeContextInput,
+        retainedSignerKeysBase64: Array<String>,
+        recipientPublicKeyBase64: String,
+        newContext: EnvelopeContextInput,
+    ): Promise<String> = launch {
+        ensureAlive(session.isDestroyed)
+        val envelope = hybridEnvelope.reseal(
+            session.core.privateKeyPem,
+            HybridEnvelopeCodec.decode(envelopeJson),
+            context.toCore(),
+            retainedSignerKeysBase64.toList(),
+            recipientPublicKeyBase64,
+            newContext.toCore(),
+            session.core.signer(userId),
+        )
+        HybridEnvelopeCodec.encode(envelope)
+    }
+
     private fun EnvelopeContextInput.toCore() =
         EnvelopeContext(table, recordId, field, scope, revision.toLong())
 

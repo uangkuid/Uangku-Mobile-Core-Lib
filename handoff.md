@@ -6,6 +6,35 @@
 
 Plan: **`plan.md`** (hardening ZK). **Fase 2, 3, dan 4 selesai.** **Belum di-commit.**
 
+## Re-seal setelah reset password (6 Desember 2026)
+
+Kontrak: `Uangku-BE/docs/encryption.md` §7.3 (keputusan: opsi 1, penulis menyegel ulang, tanpa riwayat key di server).
+
+**API baru (tambahan, tidak ada yang berubah):**
+- `HybridEnvelopeCryptor.openWithAnyKey(priv, envelope, context, signerKeys)`: open dengan key saat ini atau key lama
+  yang disimpan. `open` sekarang memanggil ini dengan satu key, perilakunya sama.
+- `HybridEnvelopeCryptor.reseal(priv, envelope, context, retainedSignerKeys, recipientPub, newContext, by)`: verifikasi
+  dengan key lama, lalu segel ulang untuk revisi berikutnya. Gagal verifikasi menghasilkan `SignatureInvalid` dan tidak
+  ada yang ditandatangani. Pindah record/field/scope ditolak dengan `InvalidEnvelopeContext("reseal")`, revisi mundur
+  dengan `InvalidEnvelopeContext("revision")`.
+- `KeyPinStore.retainSignKey(userId, pub, signPub)`: menyimpan signing key hanya bila cocok dengan pin (bukan `Changed`).
+- `KeyPinStore.pinOwnKeys(userId, pub, signPub)`: memasang pin key sendiri sebagai `Verified` setelah login, dan key
+  lama tetap disimpan.
+- `KeyPinStore.retainedSignKeys(userId)`. `forget()` ikut menghapus key yang disimpan.
+- Storage key baru `SecureStorageKey.SIGN_KEY_ARCHIVE_PREFIX` (maksimal 8 key per user).
+- JS: `resealEnvelope(session, userId, envelopeJson, ctx, retainedSignerKeys[], recipientPub, newCtx)`.
+
+**Test baru:**
+- `HybridEnvelopeTest`: 4 test re-seal dan `openWithAnyKey`.
+- `KeyIdentityTest`: 5 test key yang disimpan.
+- `UangkuCryptoTest` (JS): `resealEnvelope`.
+
+Tidak ada test lama yang diubah.
+
+**Hasil (WSL, JDK 17, 6 Desember 2026):** 0 failure, 0 skipped.
+- `core_crypto`: `testAndroidHostTest` 108, `jsNodeTest` 121, `jsBrowserTest` 121.
+- `allTests` semua modul hijau, `compileAndroidDeviceTest` OK.
+- iOS belum dijalankan (butuh macOS).
 ## Fase 3: done (terverifikasi 4 Desember 2026)
 
 Kontrak: `Uangku-BE/docs/encryption.md` §4.3. Backend-nya sudah diimplementasikan di branch

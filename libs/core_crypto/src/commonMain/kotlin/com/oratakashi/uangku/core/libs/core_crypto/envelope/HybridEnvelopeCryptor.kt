@@ -67,14 +67,29 @@ class HybridEnvelopeCryptor(
         envelope: HybridEnvelope,
         context: EnvelopeContext,
         signerPublicKeyBase64: String,
+    ): ByteArray = openWithAnyKey(privateKeyPem, envelope, context, listOf(signerPublicKeyBase64))
+
+    /**
+     * [open], accepting a signature by any of [signerPublicKeysBase64]: the writer's current key
+     * and the keys of theirs this device retained before they reset their password
+     * (`KeyPinStore.retainedSignKeys`). Every candidate must come from the reader's own pins.
+     *
+     * @throws CryptoException.SignatureInvalid if no candidate verifies (or there is none).
+     */
+    suspend fun openWithAnyKey(
+        privateKeyPem: SecretBytes,
+        envelope: HybridEnvelope,
+        context: EnvelopeContext,
+        signerPublicKeysBase64: List<String>,
     ): ByteArray {
         if (envelope.version != HybridEnvelope.VERSION) throw CryptoException.UnsupportedVersion(envelope.version)
         val ek = decode(envelope.encryptedKey, "ek")
         val ct = decode(envelope.ciphertext, "ct")
         val sig = decode(envelope.signature, "sig")
         val aad = context.aad()
+        val message = signedMessage(aad, envelope.signerId, ek, ct)
 
-        if (!signer.verify(signerPublicKeyBase64, signedMessage(aad, envelope.signerId, ek, ct), sig)) {
+        if (signerPublicKeysBase64.none { signer.verify(it, message, sig) }) {
             throw CryptoException.SignatureInvalid
         }
 
@@ -83,6 +98,47 @@ class HybridEnvelopeCryptor(
             return symmetricCipher.open(dataKey, SealedData.fromRaw(ct), aad)
         } finally {
             dataKey.destroy()
+        }
+    }
+
+    /**
+     * Re-seal (`docs/encryption.md` §7.3): after a writer reset their password, their old
+     * signing key is gone from the server, so devices without it can no longer verify what they
+     * signed. A device that still holds that old key verifies [envelope] against it, then seals
+     * the same plaintext again as [by] for [newContext] (the record's next revision). The new
+     * envelope's `kid` is the re-sealer.
+     *
+     * Never re-seal what does not verify: signing it would vouch for whatever the server served.
+     * That is why the old signature is checked against [retainedSignerKeysBase64] — keys from the
+     * re-sealer's own pins, never from a server response — and a failure stops everything.
+     *
+     * @param context where [envelope] lives now (its current revision).
+     * @param newContext the same record, table, field and scope, at a revision ≥ [context]'s.
+     * @throws CryptoException.InvalidEnvelopeContext `reseal` if [newContext] points at another
+     *   record/field/scope, `revision` if it goes backwards.
+     * @throws CryptoException.SignatureInvalid if no retained key verifies [envelope].
+     */
+    suspend fun reseal(
+        privateKeyPem: SecretBytes,
+        envelope: HybridEnvelope,
+        context: EnvelopeContext,
+        retainedSignerKeysBase64: List<String>,
+        recipientPublicKeyBase64: String,
+        newContext: EnvelopeContext,
+        by: EnvelopeSigner,
+    ): HybridEnvelope {
+        if (newContext.table != context.table || newContext.recordId != context.recordId ||
+            newContext.field != context.field || newContext.scope != context.scope
+        ) {
+            throw CryptoException.InvalidEnvelopeContext("reseal")
+        }
+        if (newContext.revision < context.revision) throw CryptoException.InvalidEnvelopeContext("revision")
+
+        val plaintext = openWithAnyKey(privateKeyPem, envelope, context, retainedSignerKeysBase64)
+        try {
+            return seal(recipientPublicKeyBase64, newContext, by, plaintext)
+        } finally {
+            plaintext.fill(0)
         }
     }
 

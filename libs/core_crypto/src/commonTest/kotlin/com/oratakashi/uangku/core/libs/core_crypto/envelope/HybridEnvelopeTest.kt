@@ -244,4 +244,91 @@ class HybridEnvelopeTest {
         bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 1).toByte()
         return EncodingUtils.encodeBase64(bytes)
     }
+
+    // ---- Re-seal (docs/encryption.md §7.3): a writer reset their password, so their old signing
+    // key is gone; a device that retained it verifies, then signs the same content anew.
+
+    private val resealerId = "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f"
+
+    @Test
+    fun reseal_verifies_with_a_retained_key_and_signs_as_the_resealer() = runTest {
+        val family = party()
+        val writerBeforeReset = party()
+        val writerAfterReset = party()
+        val resealer = party()
+        val envelope = sealAs(writerBeforeReset, family, balance, "150000")
+        val next = EnvelopeContext("wallets", walletId, "amount", walletId, 5)
+
+        val resealed = cryptor.reseal(
+            family.enc.privateKeyPem, envelope, balance,
+            listOf(writerAfterReset.sign.publicKeyBase64, writerBeforeReset.sign.publicKeyBase64),
+            family.enc.publicKeyBase64, next, EnvelopeSigner(resealerId, resealer.sign.privateKeyDer),
+        )
+
+        assertEquals(resealerId, resealed.signerId)
+        assertEquals("150000", cryptor.open(family.enc.privateKeyPem, resealed, next, resealer.sign.publicKeyBase64).decodeToString())
+        // Bound to the new revision: it does not pass for the old one.
+        assertFailsWith<CryptoException.SignatureInvalid> {
+            cryptor.open(family.enc.privateKeyPem, resealed, balance, resealer.sign.publicKeyBase64)
+        }
+    }
+
+    /** Without the old key the content cannot be vouched for, so nothing is re-signed. */
+    @Test
+    fun reseal_refuses_an_envelope_no_retained_key_verifies() = runTest {
+        val family = party()
+        val writer = party()
+        val stranger = party()
+        val resealer = EnvelopeSigner(resealerId, party().sign.privateKeyDer)
+        val envelope = sealAs(writer, family, balance, "150000")
+        val next = EnvelopeContext("wallets", walletId, "amount", walletId, 5)
+
+        for (keys in listOf(emptyList(), listOf(stranger.sign.publicKeyBase64), listOf("not-a-key"))) {
+            assertFailsWith<CryptoException.SignatureInvalid> {
+                cryptor.reseal(family.enc.privateKeyPem, envelope, balance, keys, family.enc.publicKeyBase64, next, resealer)
+            }
+        }
+        // A forgery the server made (signed by someone else under the writer's kid) is refused too.
+        val forged = sealAs(stranger, family, balance, "999999")
+        assertFailsWith<CryptoException.SignatureInvalid> {
+            cryptor.reseal(family.enc.privateKeyPem, forged, balance, listOf(writer.sign.publicKeyBase64), family.enc.publicKeyBase64, next, resealer)
+        }
+    }
+
+    @Test
+    fun reseal_stays_on_the_same_record_and_never_goes_back() = runTest {
+        val family = party()
+        val writer = party()
+        val resealer = EnvelopeSigner(resealerId, party().sign.privateKeyDer)
+        val envelope = sealAs(writer, family, balance, "150000")
+        val keys = listOf(writer.sign.publicKeyBase64)
+        val elsewhere = listOf(
+            EnvelopeContext("wallets", otherWalletId, "amount", walletId, 5),
+            EnvelopeContext("wallets", walletId, "name", walletId, 5),
+            EnvelopeContext("transactions", walletId, "amount", walletId, 5),
+            EnvelopeContext("wallets", walletId, "amount", otherWalletId, 5),
+        )
+        for (context in elsewhere) {
+            assertEquals("reseal", assertFailsWith<CryptoException.InvalidEnvelopeContext>(context.canonical) {
+                cryptor.reseal(family.enc.privateKeyPem, envelope, balance, keys, family.enc.publicKeyBase64, context, resealer)
+            }.part)
+        }
+        val older = EnvelopeContext("wallets", walletId, "amount", walletId, 3)
+        assertEquals("revision", assertFailsWith<CryptoException.InvalidEnvelopeContext> {
+            cryptor.reseal(family.enc.privateKeyPem, envelope, balance, keys, family.enc.publicKeyBase64, older, resealer)
+        }.part)
+    }
+
+    @Test
+    fun open_with_any_key_accepts_a_retained_key_and_nothing_else() = runTest {
+        val me = party()
+        val old = party()
+        val envelope = sealAs(old, me, balance, "150000")
+
+        val keys = listOf(me.sign.publicKeyBase64, old.sign.publicKeyBase64)
+        assertEquals("150000", cryptor.openWithAnyKey(me.enc.privateKeyPem, envelope, balance, keys).decodeToString())
+        assertFailsWith<CryptoException.SignatureInvalid> {
+            cryptor.openWithAnyKey(me.enc.privateKeyPem, envelope, balance, listOf(me.sign.publicKeyBase64))
+        }
+    }
 }

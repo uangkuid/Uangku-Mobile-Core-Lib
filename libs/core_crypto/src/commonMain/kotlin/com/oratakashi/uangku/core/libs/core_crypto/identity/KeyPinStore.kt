@@ -83,10 +83,68 @@ class KeyPinStore(private val storage: SecureStorage) {
         }
     }
 
-    /** Forgets the pin for [userId] (e.g. they left the family). */
+    /**
+     * Keeps [signPublicKeyBase64] (`sign_public_key`) of [userId] so envelopes they signed stay
+     * verifiable on this device after they reset their password (new signing key), and so this
+     * device can re-seal them (`HybridEnvelopeCryptor.reseal`, `docs/encryption.md` §7.3).
+     *
+     * Only a key whose fingerprint (with [publicKeyBase64]) is the current pin, verified or not, is
+     * retained: a key the server swapped in shows as [KeyTrust.Changed] and is never kept. Call it
+     * whenever a user's keys are pinned or checked; retaining a key twice changes nothing.
+     *
+     * @return true if the key matches the pin (and is retained).
+     */
+    suspend fun retainSignKey(userId: String, publicKeyBase64: String, signPublicKeyBase64: String): Boolean {
+        val fingerprint = KeyFingerprint.of(publicKeyBase64, decodeSignKey(signPublicKeyBase64))
+        return lock.withLock {
+            if (checkLocked(userId, fingerprint) == KeyTrust.Changed) return@withLock false
+            archive(userId, signPublicKeyBase64)
+            true
+        }
+    }
+
+    /**
+     * Pins this device's own account keys as [KeyTrust.Verified] and retains the signing key.
+     * Call after login: `completeLogin` has proven the keys belong to the password the user typed,
+     * so a different key pinned before is this user's own previous key (a password reset), not a
+     * swap. That previous signing key stays retained, so what the user signed before the reset can
+     * still be verified and re-sealed on this device.
+     */
+    suspend fun pinOwnKeys(userId: String, publicKeyBase64: String, signPublicKeyBase64: String) {
+        val fingerprint = KeyFingerprint.of(publicKeyBase64, decodeSignKey(signPublicKeyBase64))
+        lock.withLock {
+            write(userId, KeyTrust.Verified, fingerprint)
+            archive(userId, signPublicKeyBase64)
+        }
+    }
+
+    /**
+     * Every signing key retained for [userId] (current and earlier ones), newest last: the
+     * candidates for `HybridEnvelopeCryptor.openWithAnyKey` / `reseal`.
+     */
+    suspend fun retainedSignKeys(userId: String): List<String> = lock.withLock { readArchive(userId) }
+
+    /** Forgets the pin and the retained signing keys of [userId] (e.g. they left the family). */
     suspend fun forget(userId: String) = lock.withLock {
         storage.remove(key(userId))
+        storage.remove(archiveKey(userId))
     }
+
+    private suspend fun archive(userId: String, signPublicKeyBase64: String) {
+        val keys = readArchive(userId)
+        if (signPublicKeyBase64 in keys) return
+        storage.put(archiveKey(userId), (keys + signPublicKeyBase64).takeLast(MAX_RETAINED).joinToString(ARCHIVE_SEPARATOR))
+    }
+
+    private suspend fun readArchive(userId: String): List<String> =
+        storage.get(archiveKey(userId))?.split(ARCHIVE_SEPARATOR)?.filter { it.isNotEmpty() } ?: emptyList()
+
+    private fun decodeSignKey(signPublicKeyBase64: String): ByteArray =
+        try {
+            EncodingUtils.decodeBase64(signPublicKeyBase64).also { require(it.isNotEmpty()) }
+        } catch (e: Throwable) {
+            throw CryptoException.DecryptionFailure(e)
+        }
 
     private suspend fun checkLocked(userId: String, fingerprint: KeyFingerprint): KeyTrust {
         val pinned = read(userId)
@@ -111,8 +169,14 @@ class KeyPinStore(private val storage: SecureStorage) {
 
     private fun key(userId: String): String = SecureStorageKey.KEY_PIN_PREFIX + userId
 
+    private fun archiveKey(userId: String): String = SecureStorageKey.SIGN_KEY_ARCHIVE_PREFIX + userId
+
     private companion object {
         const val SEPARATOR = ":"
+        const val ARCHIVE_SEPARATOR = ","
+
+        /** Password resets per person are rare; the oldest keys go first past this. */
+        const val MAX_RETAINED = 8
 
         /** Process-wide: pins are few and rarely written, so one lock for every user is enough. */
         val lock = Mutex()

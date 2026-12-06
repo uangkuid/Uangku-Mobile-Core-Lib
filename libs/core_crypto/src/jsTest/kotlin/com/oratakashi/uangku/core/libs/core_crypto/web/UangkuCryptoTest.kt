@@ -286,4 +286,28 @@ class UangkuCryptoTest {
         assertEquals(case.authKey, start.authKey)
         start.preparation.destroy()
     }
+
+    @Test
+    fun reseal_envelope_verifies_with_a_retained_key_and_signs_anew() = runTest(timeout = timeout) {
+        val me = crypto.prepareRegistration("correcthorse", null, iterations).await().session
+        // The writer's account before their password reset.
+        val oldWriter = crypto.prepareRegistration("oldwriter", null, iterations).await().session
+
+        // The old writer's envelope, sealed to me.
+        val envelope = crypto.sealEnvelope(oldWriter, userId, me.publicKeyBase64, amount(1), "150000").await()
+
+        val resealed = crypto.resealEnvelope(
+            me, userId, envelope, amount(1), arrayOf(oldWriter.signPublicKeyBase64), me.publicKeyBase64, amount(2),
+        ).await()
+        assertEquals("150000", open(me, resealed, me.signPublicKeyBase64, 2).await())
+
+        assertEquals(
+            "SIGNATURE_INVALID",
+            rejectionOf(crypto.resealEnvelope(me, userId, envelope, amount(1), arrayOf(me.signPublicKeyBase64), me.publicKeyBase64, amount(2))).code,
+        )
+        assertEquals(
+            "INVALID_ENVELOPE_CONTEXT",
+            rejectionOf(crypto.resealEnvelope(me, userId, envelope, amount(2), arrayOf(oldWriter.signPublicKeyBase64), me.publicKeyBase64, amount(1))).code,
+        )
+    }
 }

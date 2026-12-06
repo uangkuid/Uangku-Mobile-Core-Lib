@@ -177,4 +177,78 @@ class KeyIdentityTest {
         storage.put("KEY_PIN.c", "Verified:not-base64!")
         assertEquals(KeyTrust.Unverified, pins.check("c", key))
     }
+
+    // ---- Retained signing keys (re-seal after a password reset, docs/encryption.md §7.3)
+
+    private val signer = com.oratakashi.uangku.core.libs.core_crypto.asymmetric.EcdsaSigner()
+
+    private class Keys(val enc: String, val sign: String)
+
+    private suspend fun keys() = Keys(rsa.generateKeyPair().publicKeyBase64, signer.generateKeyPair().publicKeyBase64)
+
+    private suspend fun fingerprintOf(keys: Keys) = KeyFingerprint.of(keys.enc, EncodingUtils.decodeBase64(keys.sign))
+
+    @Test
+    fun a_pinned_signing_key_is_retained_across_an_accepted_reset() = runTest {
+        val pins = KeyPinStore(InMemorySecureStorage())
+        val beforeReset = keys()
+        val afterReset = keys()
+
+        assertTrue(pins.retainSignKey("u", beforeReset.enc, beforeReset.sign))
+        assertTrue(pins.retainSignKey("u", beforeReset.enc, beforeReset.sign))
+        assertEquals(listOf(beforeReset.sign), pins.retainedSignKeys("u"))
+
+        // The reset key is Changed until acknowledged, and is not retained before that.
+        assertEquals(false, pins.retainSignKey("u", afterReset.enc, afterReset.sign))
+        assertEquals(listOf(beforeReset.sign), pins.retainedSignKeys("u"))
+
+        pins.acceptChange("u", fingerprintOf(afterReset))
+        assertTrue(pins.retainSignKey("u", afterReset.enc, afterReset.sign))
+        assertEquals(listOf(beforeReset.sign, afterReset.sign), pins.retainedSignKeys("u"))
+    }
+
+    @Test
+    fun a_swapped_key_is_never_retained() = runTest {
+        val pins = KeyPinStore(InMemorySecureStorage())
+        val real = keys()
+        val swapped = keys()
+
+        pins.markVerified("u", fingerprintOf(real))
+        assertEquals(false, pins.retainSignKey("u", swapped.enc, swapped.sign))
+        // A signing key paired with the pinned encryption key is a different fingerprint, too.
+        assertEquals(false, pins.retainSignKey("u", real.enc, swapped.sign))
+        assertEquals(emptyList(), pins.retainedSignKeys("u"))
+    }
+
+    @Test
+    fun own_keys_are_pinned_verified_and_the_previous_signing_key_kept() = runTest {
+        val pins = KeyPinStore(InMemorySecureStorage())
+        val beforeReset = keys()
+        val afterReset = keys()
+
+        pins.pinOwnKeys("me", beforeReset.enc, beforeReset.sign)
+        assertEquals(KeyTrust.Verified, pins.check("me", fingerprintOf(beforeReset)))
+
+        // Logging in after a reset on this device replaces the pin and keeps the old signing key.
+        pins.pinOwnKeys("me", afterReset.enc, afterReset.sign)
+        assertEquals(KeyTrust.Verified, pins.check("me", fingerprintOf(afterReset)))
+        assertEquals(listOf(beforeReset.sign, afterReset.sign), pins.retainedSignKeys("me"))
+    }
+
+    @Test
+    fun forgetting_a_user_drops_their_retained_keys() = runTest {
+        val pins = KeyPinStore(InMemorySecureStorage())
+        val k = keys()
+        pins.retainSignKey("u", k.enc, k.sign)
+
+        pins.forget("u")
+        assertEquals(emptyList(), pins.retainedSignKeys("u"))
+    }
+
+    @Test
+    fun a_signing_key_that_is_not_base64_is_rejected() = runTest {
+        val pins = KeyPinStore(InMemorySecureStorage())
+        assertFailsWith<CryptoException.DecryptionFailure> { pins.retainSignKey("u", keys().enc, "") }
+        assertFailsWith<CryptoException.DecryptionFailure> { pins.pinOwnKeys("u", keys().enc, "%%%") }
+    }
 }

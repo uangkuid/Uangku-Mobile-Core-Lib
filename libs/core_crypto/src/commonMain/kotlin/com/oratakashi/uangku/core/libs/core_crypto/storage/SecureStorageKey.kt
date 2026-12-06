@@ -14,5 +14,8 @@ object SecureStorageKey {
 
     /** Prefix of the per-user key pins kept by `identity.KeyPinStore`; the user id follows. */
     const val KEY_PIN_PREFIX = "KEY_PIN."
+
+    /** Prefix of the signing keys `identity.KeyPinStore` retained per user; the user id follows. */
+    const val SIGN_KEY_ARCHIVE_PREFIX = "SIGN_KEYS."
 }
 
