@@ -1,12 +1,42 @@
 # Uangku Mobile Core Library
 
-A Kotlin Multiplatform library targeting Android and iOS, providing core modules for networking, dependency injection, cryptography, navigation, and database.
+Kotlin Multiplatform library (Android, iOS, dan Web untuk `core_crypto`) yang berisi modul inti Uangku:
+networking, dependency injection, kriptografi Zero-Knowledge, navigasi, dan database.
 
-## Installation
+Library ini **bukan app**. Setiap deklarasi publik adalah API yang dipakai project lain. Consumer yang
+memegang composition root: modul-modul ini tidak memanggil `startKoin`, tidak meng-hardcode endpoint, dan
+tidak mengasumsikan struktur app.
 
-### Step 1 — Add Snapshot Repository
+## Modul
 
-Add the Maven Central Snapshot repository to your `settings.gradle.kts`:
+| Modul | Artifact ID | Target | Status | Dokumentasi |
+|-------|-------------|--------|--------|-------------|
+| `core_network` | `core-network` | Android, iOS | Siap dipakai: Ktor client, error mapping, auth, retry, serialisasi, Koin module | [docs/core_network.md](docs/core_network.md) |
+| `core_crypto` | `core-crypto` | Android, iOS, Web (Kotlin/JS) | Siap dipakai: toolkit Zero-Knowledge 2SKD, lihat di bawah | [docs/core_crypto.md](docs/core_crypto.md) |
+| `core_database` | `core-database` | Android, iOS | Siap dipakai: abstraksi Room KMP (`DatabaseBuilder`, `BaseDao`, `BaseRepository`, `SafeDatabaseCall`) | [docs/core_database.md](docs/core_database.md) |
+| `core_di` | `core-di` | Android, iOS | **Placeholder**: baru berisi boilerplate `Platform`, belum ada implementasi | [docs/core_di.md](docs/core_di.md) |
+| `core_navigation` | `core-navigation` | Android, iOS | **Placeholder**: baru berisi boilerplate `Platform`, belum ada logika navigasi | [docs/core_navigation.md](docs/core_navigation.md) |
+
+### `core_crypto` secara singkat
+
+Satu codebase `commonMain` yang sama untuk semua platform:
+
+- Derivasi kunci 2SKD: PBKDF2-HMAC-SHA256 + HKDF-SHA256, dengan normalisasi NFC.
+- AES-256-GCM (`SealedData`, `AesGcmCipher`) dan RSA-OAEP-SHA256 4096.
+- Hybrid envelope (`HybridEnvelopeCryptor`).
+- Facade `AccountCrypto` untuk register, login, ganti password, dan reset.
+- `LocalCacheKeyring` untuk kunci cache lokal terenkripsi.
+- `SecureStorage` di atas Android Keystore dan iOS Keychain (Web belum ada).
+- Nilai-nilai di dalamnya sudah diverifikasi byte-identik terhadap test vector backend.
+
+Library ini hanya mengurus kripto dan **tanpa HTTP**. App yang memanggil endpoint backend.
+Engine-nya `cryptography-kotlin` (JCA di Android, CryptoKit/CommonCrypto di iOS, WebCrypto di Web).
+
+## Instalasi (Android / iOS)
+
+### Langkah 1: tambahkan repository snapshot
+
+Di `settings.gradle.kts`:
 
 ```kotlin
 dependencyResolutionManagement {
@@ -18,74 +48,113 @@ dependencyResolutionManagement {
 }
 ```
 
-### Step 2 — Add Dependencies
+### Langkah 2: tambahkan dependency
 
-Add the modules you need in your `build.gradle.kts`:
+Group: `com.oratakashi.uangku`, versi saat ini: `0.0.1-SNAPSHOT`. Ini library Kotlin Multiplatform, jadi
+pakai artifact root (tanpa suffix `-android`). Gradle memilih varian platform yang sesuai lewat Gradle module
+metadata.
+
+Di source set `commonMain` project KMP kamu:
 
 ```kotlin
-dependencies {
-    // Networking (Ktor + Koin)
-    implementation("com.oratakashi.uangku:core-network-android:0.0.1-SNAPSHOT")
-
-    // Dependency Injection (Koin)
-    implementation("com.oratakashi.uangku:core-di-android:0.0.1-SNAPSHOT")
-
-    // Cryptography (AES encryption, hashing)
-    implementation("com.oratakashi.uangku:core-crypto-android:0.0.1-SNAPSHOT")
-
-    // Navigation
-    implementation("com.oratakashi.uangku:core-navigation-android:0.0.1-SNAPSHOT")
-
-    // Database (Room KMP)
-    implementation("com.oratakashi.uangku:core-database-android:0.0.1-SNAPSHOT")
+commonMain.dependencies {
+    implementation("com.oratakashi.uangku:core-network:0.0.1-SNAPSHOT")
+    implementation("com.oratakashi.uangku:core-crypto:0.0.1-SNAPSHOT")
+    implementation("com.oratakashi.uangku:core-database:0.0.1-SNAPSHOT")
+    // Placeholder, belum ada isinya:
+    // implementation("com.oratakashi.uangku:core-di:0.0.1-SNAPSHOT")
+    // implementation("com.oratakashi.uangku:core-navigation:0.0.1-SNAPSHOT")
 }
 ```
 
-### Available Modules
+Untuk project Android murni, koordinat yang sama dipakai di blok `dependencies { }` biasa.
 
-| Module | Artifact ID | Description |
-|--------|-------------|-------------|
-| Network | `core-network-android` | HTTP client with Ktor and Koin integration |
-| DI | `core-di-android` | Dependency injection setup with Koin |
-| Crypto | `core-crypto-android` | Zero-Knowledge 2SKD toolkit: PBKDF2+HKDF key derivation, AES-256-GCM, RSA-OAEP-4096, hybrid envelope, Keystore/Keychain storage |
-| Crypto (Web) | `@uangku/core-crypto` (npm: `latest` release, `snapshot` from `dev`) | Same 2SKD toolkit compiled to Kotlin/JS (ES module + TypeScript types) over WebCrypto; no secure storage yet — see [docs/core_crypto.md](docs/core_crypto.md#web-kotlinjs) |
-| Navigation | `core-navigation-android` | Cross-platform navigation utilities |
-| Database | `core-database-android` | Room KMP abstraction with BaseDao and BaseRepository |
+## Instalasi (Web, `core_crypto`)
 
----
+`core_crypto` juga dikompilasi ke Kotlin/JS (ES module + TypeScript definitions) di atas WebCrypto dan
+dipublish ke npm sebagai `@uangku/core-crypto`:
 
-This is a Kotlin Multiplatform project targeting Android, iOS.
+```bash
+npm i @uangku/core-crypto            # rilis (dist-tag latest)
+npm i @uangku/core-crypto@snapshot   # snapshot dari branch dev
+```
 
-* [/composeApp](./composeApp/src) is for code that will be shared across your Compose Multiplatform applications.
-  It contains several subfolders:
-  - [commonMain](./composeApp/src/commonMain/kotlin) is for code that’s common for all targets.
-  - Other folders are for Kotlin code that will be compiled for only the platform indicated in the folder name.
-    For example, if you want to use Apple’s CoreCrypto for the iOS part of your Kotlin app,
-    the [iosMain](./composeApp/src/iosMain/kotlin) folder would be the right place for such calls.
-    Similarly, if you want to edit the Desktop (JVM) specific part, the [jvmMain](./composeApp/src/jvmMain/kotlin)
-    folder is the appropriate location.
+Cara build dan pasang lokal, daftar API facade TypeScript (`UangkuCrypto`, `UnlockedSession`, dst.), dan
+setup npm Trusted Publishing ada di [docs/core_crypto.md](docs/core_crypto.md#web-kotlinjs).
 
-* [/iosApp](./iosApp/iosApp) contains iOS applications. Even if you’re sharing your UI with Compose Multiplatform,
-  you need this entry point for your iOS app. This is also where you should add SwiftUI code for your project.
+## Struktur repository
 
-### Build and Run Android Application
+```
+libs/
+  core_network/      Ktor client + Koin
+  core_crypto/       2SKD crypto (commonMain, mobileMain, androidMain, iosMain, jsMain)
+  core_database/     Room KMP
+  core_di/           placeholder
+  core_navigation/   placeholder
+composeApp/          Compose Multiplatform sample app (shared code)
+androidApp/          Android application, entry point untuk sample app
+iosApp/              Xcode project, entry point iOS
+build-logic/         Convention plugin `uangku.maven-publish`
+docs/                Dokumentasi per modul (Bahasa Indonesia)
+.github/workflows/   CI: tes dan publish npm untuk core_crypto
+```
 
-To build and run the development version of the Android app, use the run configuration from the run widget
-in your IDE’s toolbar or build it directly from the terminal:
-- on macOS/Linux
-  ```shell
-  ./gradlew :composeApp:assembleDebug
-  ```
-- on Windows
-  ```shell
-  .\gradlew.bat :composeApp:assembleDebug
-  ```
+Dokumen lain di root yang berguna:
 
-### Build and Run iOS Application
+- [AGENT.md](AGENT.md): aturan kerja untuk AI agent dan kontributor (`CLAUDE.md` adalah symlink ke file ini).
+- [plan.md](plan.md) dan [handoff.md](handoff.md): rencana dan status pekerjaan terakhir (protokol handoff
+  antar agent, lihat AGENT.md).
+- [encryption.md](encryption.md), [vector-report.md](vector-report.md), [faq-backend.md](faq-backend.md):
+  catatan kontrak enkripsi, laporan test vector, dan FAQ backend.
 
-To build and run the development version of the iOS app, use the run configuration from the run widget
-in your IDE’s toolbar or open the [/iosApp](./iosApp) directory in Xcode and run it from there.
+## Tech stack
 
----
+| Komponen | Versi |
+|----------|-------|
+| Kotlin | 2.3.0 |
+| Android Gradle Plugin | 9.0.0 |
+| Compose Multiplatform | 1.10.0 |
+| Ktor client | 3.4.0 |
+| Koin BOM | 4.2.0 |
+| Room / SQLite bundled | 2.7.2 / 2.5.1 |
+| cryptography-kotlin | 0.6.0 |
+| kotlinx-coroutines / serialization | 1.8.1 / 1.7.3 |
+| Android | minSdk 24, compileSdk dan targetSdk 36 |
 
-Learn more about [Kotlin Multiplatform](https://www.jetbrains.com/help/kotlin-multiplatform-dev/get-started.html)…
+Versi sebenarnya ada di [gradle/libs.versions.toml](gradle/libs.versions.toml).
+
+## Development
+
+Prasyarat: JDK 17. iOS target hanya bisa dibangun dan dites di macOS.
+
+```shell
+# Build sample app Android
+./gradlew :composeApp:assembleDebug        # Windows: .\gradlew.bat :composeApp:assembleDebug
+
+# Tes core_crypto
+./gradlew :libs:core_crypto:testAndroidHostTest      # JCA, jalan di JVM
+./gradlew :libs:core_crypto:jsNodeTest               # WebCrypto, butuh Node >= 20
+./gradlew :libs:core_crypto:iosSimulatorArm64Test    # butuh macOS + iOS runtime
+
+# Semua tes
+./gradlew allTests
+```
+
+Untuk iOS, buka [iosApp](iosApp) di Xcode dan jalankan dari sana.
+
+### Publishing
+
+Konfigurasi koordinat Maven ada di `gradle.properties` (root dan per modul) dan dikerjakan convention plugin
+[`uangku.maven-publish`](build-logic/src/main/kotlin/uangku.maven-publish.gradle.kts) (Central Portal,
+penandatanganan aktif).
+
+### CI
+
+| Workflow | Pemicu | Fungsi |
+|----------|--------|--------|
+| [core-crypto-tests.yml](.github/workflows/core-crypto-tests.yml) | push / PR yang menyentuh `libs/core_crypto` | Menjalankan `:libs:core_crypto:testAndroidHostTest` |
+| [publish-core-crypto.yml](.github/workflows/publish-core-crypto.yml) | push ke `dev` (snapshot), tag `core-crypto-v<semver>` (rilis) | Publish `@uangku/core-crypto` ke npm lewat Trusted Publishing (OIDC) |
+
+## Lisensi
+
+[MIT](LICENSE)
