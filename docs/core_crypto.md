@@ -123,6 +123,10 @@ yang memberi.
   - Menghasilkan `key_version + 1`, dengan diri sendiri di urutan pertama, lalu tiap anggota.
   - Trust semua anggota dicek **sebelum** RSA-4096 dibuat.
   - `members` yang berisi user ganda atau diri sendiri → `IllegalArgumentException`.
+  - Key hasil `rotate` masih berstatus **kandidat**: data baru baru boleh disegel ke key itu setelah `rotate-key`
+    menerima `key_version` yang sama persis. Kalau server membalas `409` atau hasilnya tidak jelas (mis. timeout),
+    hancurkan kandidat itu, baca ulang `my-key`, lalu pakai key yang benar-benar tersimpan di server. Rotasi ulang
+    selalu menghasilkan pasangan key yang berbeda.
   - **Data sebelum rotasi.** Data itu hanya bisa dibuka dengan private key lama, dan server berhenti menyajikan
     wrap-nya setelah `key_version` naik. `FamilyKey` hanya ada di memori dan lib tidak menyimpan apa pun.
     - Agar data itu tetap terbaca setelah logout, simpan **sebelum** rotasi semua bahan untuk `open` versi lama:

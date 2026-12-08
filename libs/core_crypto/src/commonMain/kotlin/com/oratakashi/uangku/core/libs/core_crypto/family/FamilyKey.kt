@@ -62,7 +62,9 @@ class MemberKey(
 class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
 
 /**
- * The next key pair and one wrap per key holder, the rotating admin first (`rotate-key`). Seal new
- * data to [key]; keep the previous [FamilyKey], which alone still opens data sealed before.
+ * The next key pair and one wrap per key holder, the rotating admin first (`rotate-key`). [key] is a
+ * candidate: seal new data to it only after the server accepted this exact `key_version`. On a `409`
+ * or an unclear outcome, destroy it and open the committed key from `my-key` (a retry makes a
+ * different pair). Keep the previous [FamilyKey], which alone still opens data sealed before.
  */
 class RotatedFamilyKey(val key: FamilyKey, val memberKeys: List<MemberKey>)
