@@ -149,8 +149,9 @@ yang memberi.
     - Kalau app sudah mengunggah record tapi kandidatnya tidak ada di simpanan (mis. storage hilang), jangan
       commit. Panggil `DELETE …/rotation` supaya semua staging dibuang, lalu mulai dari awal. Commit di atas staging
       yang disegel ke kandidat lain akan menyegel sebagian data ke key yang tidak dipegang siapa pun.
-  - **Mengeluarkan anggota: revoke dulu, baru rotasi** (urutan `encryption.md` §9). Selama rotasi berjalan, server
-    menolak perubahan anggota (423), jadi abort dulu rotasi yang sedang berjalan.
+  - **Mengeluarkan anggota: revoke dulu, baru rotasi** (urutan `encryption.md` §9). Revoke (dan leave) tidak
+    ditolak selama rotasi: server membatalkan rotasi yang sedang berjalan dalam transaksi yang sama, jadi commit
+    berikutnya dari rotasi itu mendapat `404`. Kandidat simpanan tetap dipakai sesuai aturan di bawah.
     - Belum ada kandidat yang wrap-nya pernah diunggah: revoke, lalu `rotate` ke versi berikutnya tanpa anggota itu.
     - Sudah ada kandidat simpanan untuk versi N: revoke, lalu commit kandidat N itu (rotasi baru untuk N, segel ulang,
       commit) dengan `member_keys` simpanan **tanpa** anggota yang dikeluarkan, lalu segera `rotate` ke N + 1 tanpa
