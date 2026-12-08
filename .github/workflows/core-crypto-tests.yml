@@ -44,6 +44,44 @@ jobs:
             libs/core_crypto/build/reports/tests/**
             libs/core_crypto/build/test-results/**
 
+  web-test:
+    name: Web Test (Kotlin/JS on Node WebCrypto)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      # Same Node major as the publish workflow, so the tests run on the runtime that ships.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      # Runs commonTest (KDF/envelope vector gates, flows) and jsTest (the TypeScript-facing
+      # UangkuCrypto facade) on WebCrypto. The vector gate runs PBKDF2 at the real 600k iterations.
+      - name: Run core_crypto JS tests
+        run: ./gradlew :libs:core_crypto:jsNodeTest --no-daemon --stacktrace
+
+      - name: Upload test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-web
+          if-no-files-found: warn
+          path: |
+            libs/core_crypto/build/reports/tests/**
+            libs/core_crypto/build/test-results/**
+
   android-instrumented-test:
     name: Android Instrumented Test
     runs-on: ubuntu-latest
