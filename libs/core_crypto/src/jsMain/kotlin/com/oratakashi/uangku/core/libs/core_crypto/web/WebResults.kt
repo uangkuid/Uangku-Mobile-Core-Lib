@@ -185,7 +185,10 @@ class RotatedFamilyKeyResult internal constructor(
     val memberKeys: Array<MemberKeyResult>,
     /**
      * The new open family key. Seal new family data to it. Keep the previous key: data sealed before
-     * the rotation opens only with it, and the server no longer serves its wrap.
+     * the rotation opens only with it, and the server no longer serves its wrap. To reopen it after a
+     * reload, persist before rotating the inputs of [UangkuCrypto.openFamilyKey] for the previous
+     * version (own `wrapped_private_key`, family `public_key`, `key_version`, granter's verified
+     * `sign_public_key`); without them that data cannot be read again.
      */
     val familyKey: FamilyKey,
 )

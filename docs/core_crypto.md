@@ -123,12 +123,18 @@ yang memberi.
   - Menghasilkan `key_version + 1`, dengan diri sendiri di urutan pertama, lalu tiap anggota.
   - Trust semua anggota dicek **sebelum** RSA-4096 dibuat.
   - `members` yang berisi user ganda atau diri sendiri → `IllegalArgumentException`.
-  - **Jangan destroy key lama setelah rotasi.** Data yang disegel sebelum rotasi hanya bisa dibuka dengan private
-    key lama, dan server tidak lagi menyajikan wrap-nya setelah `key_version` naik. Key lama dibuang hanya kalau
-    semua data itu sudah tidak perlu dibaca lagi. Migrasi data ke key baru belum diatur di kontrak.
+  - **Data sebelum rotasi.** Data itu hanya bisa dibuka dengan private key lama, dan server berhenti menyajikan
+    wrap-nya setelah `key_version` naik. `FamilyKey` hanya ada di memori dan lib tidak menyimpan apa pun.
+    - Agar data itu tetap terbaca setelah logout, simpan **sebelum** rotasi semua bahan untuk `open` versi lama:
+      `wrapped_private_key` milik anggota itu, `public_key` family, `key_version`, dan `sign_public_key` pemberi
+      dari pin terverifikasi.
+    - Setelah login, panggil `open` dengan bahan itu untuk membuat ulang `FamilyKey` lama.
+    - Anggota yang tidak menyimpannya tidak bisa membuka data itu lagi.
+    - Migrasi data ke key baru belum diatur di kontrak.
 - Data family (nama family, wallet family dan transaksinya) memakai `HybridEnvelopeCryptor`: segel ke
   `FamilyKey.publicKeyBase64` dan buka dengan `FamilyKey.privateKeyPem`. `FamilyKey.destroy()` dipanggil saat
-  logout atau keluar dari family.
+  logout atau keluar dari family. Untuk versi lama, simpan dulu bahan `open`-nya (lihat "Data sebelum rotasi")
+  supaya bisa dibuka lagi setelah login.
 
 ## DI
 

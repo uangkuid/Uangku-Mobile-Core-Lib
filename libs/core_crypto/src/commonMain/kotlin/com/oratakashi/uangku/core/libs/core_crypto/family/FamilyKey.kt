@@ -12,10 +12,14 @@ import com.oratakashi.uangku.core.libs.core_crypto.key.SecretBytes
  * [publicKeyBase64], never to a `public_key` re-read from a later server response.
  *
  * [privateKeyPem] (PKCS#8 PEM bytes) opens family data sealed for this [keyVersion]. Call [destroy]
- * on logout and when leaving the family.
+ * on logout and when leaving the family: it is an in-memory handle, and the library persists nothing.
  *
- * After a rotation, keep this key while data sealed to it is still read: that data only opens with
- * this private key, and the server no longer serves its wrap once `key_version` moved on.
+ * Data sealed before a rotation only opens with the previous key, and the server stops serving that
+ * key's wrap once `key_version` moves on. To read it again after logout, persist, **before** the
+ * rotation, what [FamilyKeyring.open] needs for the previous version: this member's
+ * `wrapped_private_key`, the family `public_key`, the `key_version`, and the granter's
+ * `sign_public_key` from verified pins. Pass them to [FamilyKeyring.open] after login. A member who
+ * did not keep them cannot reopen that data.
  *
  * @since 8 December 2026
  */
