@@ -28,7 +28,7 @@ ada di bawah.
   - method `createFamilyKey`, `openFamilyKey`, `grantFamilyKey`, `rotateFamilyKey`, `openFamilyEnvelope`,
     `resealFamilyEnvelope`.
 - Test baru:
-  - `commonTest/family/FamilyKeyringTest` (7 test);
+  - `commonTest/family/FamilyKeyringTest` (9 test, termasuk `rekey`);
   - `jsTest/web/UangkuCryptoTest.family_key_is_created_granted_to_a_verified_member_opened_and_rotated`.
   - Tidak ada test lama yang diubah.
 - Docs: `docs/core_crypto.md` (bagian "Family key" dan daftar API web).
@@ -38,12 +38,15 @@ ada di bawah.
 - iOS test (butuh macOS).
 - Integrasi FE (Uangku-FE) dan app mobile.
 - Publish snapshot npm terjadi otomatis setelah merge ke `dev`.
-- **Data family setelah rotasi** (ditemukan CodeRabbit di PR #8). Data yang disegel ke key lama hanya bisa dibuka
-  dengan private key lama, dan server hanya menyimpan wrap untuk `key_version` saat ini. Dokumentasi sekarang
-  meminta key lama tetap disimpan. Migrasi (re-seal ke key baru) atau riwayat wrap per `key_version` di server belum
-  ada di kontrak BE §9, dan itu perlu diputuskan.
+- **Endpoint rotasi di BE** (`POST /family/{id}/rotation`, `…/records`, `…/commit`, `DELETE …/rotation`) dikerjakan
+  di PR Uangku-BE terpisah. Lib sudah menyediakan `rekey` untuk sisi klien.
 
 ## Decisions made
+
+- **Rotasi menyegel ulang data family ke key baru** (keputusan user, 8 Desember 2026). Server tidak menyimpan
+  riwayat wrap. Rotasi berjalan bertahap dengan kunci tulis (423), dan record yang penulisnya tidak bisa
+  diverifikasi memblokir rotasi. Untuk itu ditambahkan `FamilyKeyring.rekey` dan JS `rekeyFamilyEnvelope`, yang
+  memanggil `reseal` dari key lama ke key kandidat.
 
 - Web tidak punya `KeyPinStore`. App menyimpan safety number yang sudah dikonfirmasi per user id, dan lib menghitung
   ulang fingerprint dari key yang ditawarkan server lalu membandingkannya (`SafetyNumberTrust`). Kalau tidak ada →
@@ -53,10 +56,10 @@ ada di bawah.
 
 ## State of the tree
 
-Build dan test hijau. **Belum di-commit.**
+Build dan test hijau. Sudah di-commit ke PR #8.
 
 **Hasil test** (WSL, JDK 17, 8 Desember 2026), semuanya 0 failure dan 0 skipped:
-- `core_crypto`: `testAndroidHostTest` 125 (sebelumnya 118), `jsNodeTest` 140 (sebelumnya 132), `jsBrowserTest` 140.
+- `core_crypto`: `testAndroidHostTest` 127 (sebelumnya 118), `jsNodeTest` 142 (sebelumnya 132), `jsBrowserTest` 142.
   `jsBrowserTest` butuh `CHROME_BIN`; di sini memakai Chromium Playwright.
 - `allTests` semua modul hijau, dan `compileAndroidDeviceTest` OK.
 - `jsBrowserProductionLibraryDistribution` OK. `.d.mts` memuat `FamilyKey`, `FamilyMemberInput`, dan keenam method family.

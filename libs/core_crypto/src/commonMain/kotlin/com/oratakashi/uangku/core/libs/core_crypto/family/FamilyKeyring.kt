@@ -98,7 +98,7 @@ class FamilyKeyring(
     }
 
     /**
-     * A new key pair at [current]`.keyVersion + 1` (`rotate-key`), wrapped for [userId] (from
+     * A new key pair at [current]`.keyVersion + 1` (rotation commit), wrapped for [userId] (from
      * [session], first in [RotatedFamilyKey.memberKeys]) and for each of [members]: every other
      * member who keeps the key. All of them are checked by [trust] before anything is generated.
      *
@@ -128,6 +128,40 @@ class FamilyKeyring(
             next.destroy()
             throw e
         }
+    }
+
+    /**
+     * Moves one record of family data to the rotated key (`docs/encryption.md` §9, rotation): verifies
+     * [envelope] for [context] against [writerSignKeysBase64], opens it with [from], and seals the same
+     * content to [to] for [newContext] (the record's next revision), signed by [userId].
+     *
+     * [writerSignKeysBase64] are the writer's (`kid`) keys from this device's **verified** pins, the
+     * retained pre-reset ones included. A record that does not verify is never re-signed: the rotation
+     * stops there (§7.3).
+     *
+     * @throws IllegalArgumentException if [to] is not the next version of [from]'s family, or a key is destroyed.
+     * @throws CryptoException.SignatureInvalid if no key in [writerSignKeysBase64] verifies [envelope].
+     * @throws CryptoException.InvalidEnvelopeContext if [newContext] is another record, field or scope,
+     *   or does not move the revision forward.
+     */
+    suspend fun rekey(
+        from: FamilyKey,
+        to: FamilyKey,
+        envelope: HybridEnvelope,
+        context: EnvelopeContext,
+        writerSignKeysBase64: List<String>,
+        newContext: EnvelopeContext,
+        session: UnlockedSession,
+        userId: String,
+    ): HybridEnvelope {
+        ensureAlive(from)
+        ensureAlive(to)
+        require(from.familyId == to.familyId && to.keyVersion == from.keyVersion + 1) {
+            "The target key must be the next version of the same family"
+        }
+        return this.envelope.reseal(
+            from.privateKeyPem, envelope, context, writerSignKeysBase64, to.publicKeyBase64, newContext, session.signer(userId),
+        )
     }
 
     private suspend fun generate(familyId: String, keyVersion: Long): FamilyKey {

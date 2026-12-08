@@ -14,12 +14,9 @@ import com.oratakashi.uangku.core.libs.core_crypto.key.SecretBytes
  * [privateKeyPem] (PKCS#8 PEM bytes) opens family data sealed for this [keyVersion]. Call [destroy]
  * on logout and when leaving the family: it is an in-memory handle, and the library persists nothing.
  *
- * Data sealed before a rotation only opens with the previous key, and the server stops serving that
- * key's wrap once `key_version` moves on. To read it again after logout, persist, **before** the
- * rotation, what [FamilyKeyring.open] needs for the previous version: this member's
- * `wrapped_private_key`, the family `public_key`, the `key_version`, and the granter's
- * `sign_public_key` from verified pins. Pass them to [FamilyKeyring.open] after login. A member who
- * did not keep them cannot reopen that data.
+ * A rotation re-seals every live family record to the next key before it commits
+ * ([FamilyKeyring.rekey]), so once the server serves the next `key_version`, this one is no longer
+ * needed.
  *
  * @since 8 December 2026
  */
@@ -49,7 +46,7 @@ class FamilyMember(
 )
 
 /**
- * The family private key wrapped for one member: what `member-key` and `rotate-key` send as
+ * The family private key wrapped for one member: what `member-key` and the rotation commit send as
  * `user_id`, `wrapped_private_key` and `recipient_public_key`.
  */
 class MemberKey(
@@ -62,9 +59,14 @@ class MemberKey(
 class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
 
 /**
- * The next key pair and one wrap per key holder, the rotating admin first (`rotate-key`). [key] is a
- * candidate: seal new data to it only after the server accepted this exact `key_version`. On a `409`
- * or an unclear outcome, destroy it and open the committed key from `my-key` (a retry makes a
- * different pair). Keep the previous [FamilyKey], which alone still opens data sealed before.
+ * The next key pair and one wrap per key holder, the rotating admin first (rotation commit). [key] is
+ * a candidate: re-seal the family's data to it ([FamilyKeyring.rekey]) and send the commit; use it for
+ * new data only after the server accepted this exact `key_version`.
+ *
+ * Keep it for the whole rotation: a commit answered with a `409` for missing or changed records, or with
+ * no clear answer, is retried with this same candidate, never with a new one. Every pair whose wraps were
+ * sent is signed by you for this `key_version`, so a second one would let the server hand other members a
+ * key that was never committed. Destroy it only when the rotation is aborted or expired, or when `my-key`
+ * shows that another key holds this version, and then open that key.
  */
 class RotatedFamilyKey(val key: FamilyKey, val memberKeys: List<MemberKey>)

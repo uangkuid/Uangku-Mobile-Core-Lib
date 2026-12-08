@@ -328,7 +328,7 @@ class UangkuCrypto {
     }
 
     /**
-     * A new family key pair at `current.keyVersion + 1` (`POST /family/{id}/rotate-key`), wrapped for
+     * A new family key pair at `current.keyVersion + 1` (`POST /family/{id}/rotation/commit`), wrapped for
      * this user and each of [members]: every other member who keeps the key, without this user.
      * Every member must pass the safety-number check before anything is generated (`UNTRUSTED_KEY`);
      * a repeated user or this user among [members] rejects with `INVALID_ARGUMENT`.
@@ -389,6 +389,34 @@ class UangkuCrypto {
             familyKey.core.publicKeyBase64,
             newContext.toCore(),
             session.core.signer(userId),
+        )
+        HybridEnvelopeCodec.encode(envelope)
+    }
+
+    /**
+     * Moves one family record to the rotated key: verifies [envelopeJson] for [context] against the
+     * writer's [writerSignKeysBase64] (from the app's verified pins, retained pre-reset keys included),
+     * opens it with [from] and seals the same content to [to] for [newContext] (the record's next
+     * revision), signed by this [session] as [userId].
+     *
+     * Rejects with `SIGNATURE_INVALID` if the writer does not verify (nothing is re-signed: stop the
+     * rotation), `INVALID_ENVELOPE_CONTEXT` if [newContext] is another record or does not move
+     * forward, and `INVALID_ARGUMENT` if [to] is not the next version of [from]'s family.
+     */
+    fun rekeyFamilyEnvelope(
+        session: UnlockedSession,
+        userId: String,
+        from: FamilyKey,
+        to: FamilyKey,
+        envelopeJson: String,
+        context: EnvelopeContextInput,
+        writerSignKeysBase64: Array<String>,
+        newContext: EnvelopeContextInput,
+    ): Promise<String> = launch {
+        ensureAlive(session.isDestroyed || from.isDestroyed || to.isDestroyed)
+        val envelope = familyKeyring.rekey(
+            from.core, to.core, HybridEnvelopeCodec.decode(envelopeJson), context.toCore(),
+            writerSignKeysBase64.toList(), newContext.toCore(), session.core, userId,
         )
         HybridEnvelopeCodec.encode(envelope)
     }

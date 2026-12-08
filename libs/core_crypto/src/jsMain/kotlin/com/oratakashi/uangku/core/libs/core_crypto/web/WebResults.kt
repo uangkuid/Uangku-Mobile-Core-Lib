@@ -174,7 +174,7 @@ class NewFamilyKeyResult internal constructor(
     val familyKey: FamilyKey,
 )
 
-/** Output of [UangkuCrypto.rotateFamilyKey] — maps onto `POST /family/{id}/rotate-key`. */
+/** Output of [UangkuCrypto.rotateFamilyKey] — maps onto `POST /family/{id}/rotation/commit`. */
 @JsExport
 class RotatedFamilyKeyResult internal constructor(
     /** Send as `public_key`. */
@@ -184,13 +184,12 @@ class RotatedFamilyKeyResult internal constructor(
     /** Send as `member_keys`: the rotating admin first, then every member given. */
     val memberKeys: Array<MemberKeyResult>,
     /**
-     * The candidate family key. Seal new family data to it only after `rotate-key` accepted this exact
-     * `key_version`; on a `409` or an unclear outcome, destroy it, read `my-key` again and use the key the
-     * server committed (a retry makes a different pair). Keep the previous key: data sealed before
-     * the rotation opens only with it, and the server no longer serves its wrap. To reopen it after a
-     * reload, persist before rotating the inputs of [UangkuCrypto.openFamilyKey] for the previous
-     * version (own `wrapped_private_key`, family `public_key`, `key_version`, granter's verified
-     * `sign_public_key`); without them that data cannot be read again.
+     * The candidate family key. Re-seal every record of the rotation's manifest to it
+     * ([UangkuCrypto.rekeyFamilyEnvelope]) before the commit, and use it for new data only after the
+     * commit accepted this exact `key_version`. Keep it for the whole rotation: retry a commit that got a
+     * `409` for missing or changed records, or no clear answer, with this same result, never with a new
+     * `rotateFamilyKey` (each pair you send is signed for this `key_version`). Destroy it only when the
+     * rotation is aborted or expired, or when `my-key` shows another key holds this version.
      */
     val familyKey: FamilyKey,
 )

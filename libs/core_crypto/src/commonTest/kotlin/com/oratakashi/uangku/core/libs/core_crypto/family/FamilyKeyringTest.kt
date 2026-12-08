@@ -187,4 +187,51 @@ class FamilyKeyringTest {
         assertFailsWith<CryptoException.InvalidEnvelopeContext> { keyring.create("not-a-uuid", owner, ownerId) }
         assertFailsWith<CryptoException.InvalidEnvelopeContext> { keyring.create(familyId, owner, ownerId.uppercase()) }
     }
+
+    @Test
+    fun rekey_moves_a_member_record_to_the_rotated_key_at_the_next_revision() = runTest(timeout = timeout) {
+        val owner = session()
+        val member = session()
+        val current = keyring.create(familyId, owner, ownerId).key
+        val next = keyring.rotate(current, owner, ownerId, emptyList(), SafetyNumberTrust(emptyMap())).key
+        val walletId = "5d2c1f0e-3b4a-4f6e-8d7c-9a0b1c2d3e4f"
+        val amount = EnvelopeContext("wallets", walletId, "amount", walletId, 3)
+        val moved = EnvelopeContext("wallets", walletId, "amount", walletId, 4)
+        // A member wrote it under the current key.
+        val written = envelope.seal(current.publicKeyBase64, amount, member.signer(memberId), "150000".encodeToByteArray())
+
+        val rekeyed = keyring.rekey(current, next, written, amount, listOf(member.signPublicKeyBase64), moved, owner, ownerId)
+        assertEquals(ownerId, rekeyed.signerId)
+        assertEquals("150000", envelope.open(next.privateKeyPem, rekeyed, moved, owner.signPublicKeyBase64).decodeToString())
+        // Sealed to the new key only.
+        assertFailsWith<CryptoException> { envelope.open(current.privateKeyPem, rekeyed, moved, owner.signPublicKeyBase64) }
+    }
+
+    @Test
+    fun rekey_signs_nothing_it_cannot_verify_and_only_moves_to_the_next_version() = runTest(timeout = timeout) {
+        val owner = session()
+        val member = session()
+        val current = keyring.create(familyId, owner, ownerId).key
+        val next = keyring.rotate(current, owner, ownerId, emptyList(), SafetyNumberTrust(emptyMap())).key
+        val name = EnvelopeContext("families", familyId, "name", familyId, 1)
+        val renamed = EnvelopeContext("families", familyId, "name", familyId, 2)
+        val written = envelope.seal(current.publicKeyBase64, name, member.signer(memberId), "Keluarga".encodeToByteArray())
+
+        // The writer's key is not among the verified ones: the rotation must stop here.
+        assertFailsWith<CryptoException.SignatureInvalid> {
+            keyring.rekey(current, next, written, name, listOf(owner.signPublicKeyBase64), renamed, owner, ownerId)
+        }
+        assertFailsWith<CryptoException.InvalidEnvelopeContext> {
+            keyring.rekey(current, next, written, name, listOf(member.signPublicKeyBase64), name, owner, ownerId)
+        }
+        // Backwards, skipping a version, or into another family's key.
+        assertFailsWith<IllegalArgumentException> {
+            keyring.rekey(next, current, written, name, listOf(member.signPublicKeyBase64), renamed, owner, ownerId)
+        }
+        val otherFamily = keyring.create("2b3c4d5e-6f7a-4b2c-9d3e-4f5a6b7c8d9e", owner, ownerId).key
+        val otherNext = keyring.rotate(otherFamily, owner, ownerId, emptyList(), SafetyNumberTrust(emptyMap())).key
+        assertFailsWith<IllegalArgumentException> {
+            keyring.rekey(current, otherNext, written, name, listOf(member.signPublicKeyBase64), renamed, owner, ownerId)
+        }
+    }
 }

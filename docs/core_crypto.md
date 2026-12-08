@@ -119,26 +119,43 @@ yang memberi.
   - Setelah itu dibuktikan bahwa `public_key` family adalah pasangan private key yang terbuka. Kalau bukan →
     `KeyMismatch`. Karena itu data family selalu disegel ke `FamilyKey.publicKeyBase64`, tidak pernah ke key
     yang dibaca ulang dari server.
-- `rotate(current, session, userId, members, trust)` → `RotatedFamilyKey`: dipakai untuk `rotate-key`.
+- `rotate(current, session, userId, members, trust)` → `RotatedFamilyKey`: dipakai untuk commit rotasi.
   - Menghasilkan `key_version + 1`, dengan diri sendiri di urutan pertama, lalu tiap anggota.
   - Trust semua anggota dicek **sebelum** RSA-4096 dibuat.
   - `members` yang berisi user ganda atau diri sendiri → `IllegalArgumentException`.
-  - Key hasil `rotate` masih berstatus **kandidat**: data baru baru boleh disegel ke key itu setelah `rotate-key`
-    menerima `key_version` yang sama persis. Kalau server membalas `409` atau hasilnya tidak jelas (mis. timeout),
-    hancurkan kandidat itu, baca ulang `my-key`, lalu pakai key yang benar-benar tersimpan di server. Rotasi ulang
-    selalu menghasilkan pasangan key yang berbeda.
-  - **Data sebelum rotasi.** Data itu hanya bisa dibuka dengan private key lama, dan server berhenti menyajikan
-    wrap-nya setelah `key_version` naik. `FamilyKey` hanya ada di memori dan lib tidak menyimpan apa pun.
-    - Agar data itu tetap terbaca setelah logout, simpan **sebelum** rotasi semua bahan untuk `open` versi lama:
-      `wrapped_private_key` milik anggota itu, `public_key` family, `key_version`, dan `sign_public_key` pemberi
-      dari pin terverifikasi.
-    - Setelah login, panggil `open` dengan bahan itu untuk membuat ulang `FamilyKey` lama.
-    - Anggota yang tidak menyimpannya tidak bisa membuka data itu lagi.
-    - Migrasi data ke key baru belum diatur di kontrak.
+  - Key hasilnya masih berstatus **kandidat**. Data baru baru boleh disegel ke key itu setelah commit menerima
+    `key_version` yang sama persis.
+  - **Satu kandidat per rotasi.** Commit yang dibalas `409` karena record hilang atau berubah, atau yang
+    hasilnya tidak jelas (mis. timeout), dicoba ulang dengan kandidat yang **sama**. Jangan memanggil `rotate`
+    lagi. Setiap pasangan yang wrap-nya sudah terkirim ditandatangani admin untuk `key_version` itu. Kalau ada dua,
+    server bisa memberikan pasangan yang tidak pernah di-commit kepada anggota lain, dan tanda tangan serta
+    `KeyMismatch` sama-sama lolos.
+  - Kandidat baru dihancurkan kalau rotasi di-abort atau kedaluwarsa, atau kalau `my-key` menunjukkan key lain
+    yang memegang versi itu. Setelah itu key tersebut yang dibuka.
+  - **Batasan yang diketahui:** kalau sebuah kandidat sudah dikirim di commit lalu rotasinya di-abort, dan rotasi
+    berikutnya memakai versi yang sama, server yang dibobol tetap bisa menyajikan kandidat lama itu kepada
+    sebagian anggota. Akibatnya terbatas pada ketersediaan data, bukan kerahasiaan, karena private key-nya hanya
+    dibungkus untuk anggota. Data yang ditulis anggota itu tidak bisa dibuka anggota lain, dan ia sendiri gagal
+    membuka data mereka. Ini termasuk kelas yang sama dengan menahan atau menyajikan versi lama (`encryption.md`
+    §4.3). Menutupnya sepenuhnya butuh log transparansi key family, dan itu pekerjaan terpisah.
+- `rekey(from, to, envelope, context, writerSignKeys, newContext, session, userId)` → envelope baru: memindahkan satu
+  record data family ke key kandidat. Isinya `reseal` dengan private key `from`, disegel ke `to.publicKeyBase64`
+  untuk revisi berikutnya, dan ditandatangani admin yang merotasi.
+  - Syarat: `to` harus versi berikutnya dari family yang sama. Kalau tidak → `IllegalArgumentException`.
+  - Penulis yang tidak terverifikasi → `SignatureInvalid`, tanpa tanda tangan baru.
+- **Alur rotasi** (`Uangku-BE/docs/encryption.md` §9). Selama rotasi berjalan, server menolak penulisan data
+  family dengan 423.
+  1. `POST /family/{id}/rotation` untuk memulai.
+  2. `rotate` untuk mendapat key kandidat.
+  3. Untuk setiap record di `GET …/rotation/records`, panggil `rekey`.
+  4. Unggah hasilnya per batch ke `POST …/rotation/records`.
+  5. Kirim `POST …/rotation/commit` dengan `public_key`, `key_version`, dan `member_keys`.
+  - Satu record saja yang gagal diverifikasi menghentikan rotasi (`DELETE …/rotation`) sampai record itu disegel
+    ulang (§7.3). Setelah commit, semua data family yang masih hidup sudah tersegel ke key baru, jadi key lama tidak
+    diperlukan lagi.
 - Data family (nama family, wallet family dan transaksinya) memakai `HybridEnvelopeCryptor`: segel ke
   `FamilyKey.publicKeyBase64` dan buka dengan `FamilyKey.privateKeyPem`. `FamilyKey.destroy()` dipanggil saat
-  logout atau keluar dari family. Untuk versi lama, simpan dulu bahan `open`-nya (lihat "Data sebelum rotasi")
-  supaya bisa dibuka lagi setelah login.
+  logout atau keluar dari family.
 
 ## DI
 
@@ -264,7 +281,9 @@ try {
     verifiedSafetyNumber))` → `{ userId, wrappedPrivateKey, recipientPublicKeyBase64 }`, untuk `member-key`.
     Safety number yang tidak ada atau tidak cocok → `UNTRUSTED_KEY`.
   - `rotateFamilyKey(session, userId, current, members[])` → `{ publicKeyBase64, keyVersion, memberKeys[], familyKey }`,
-    untuk `rotate-key`. `members` adalah anggota lain, tanpa diri sendiri.
+    untuk commit rotasi. `members` adalah anggota lain, tanpa diri sendiri.
+  - `rekeyFamilyEnvelope(session, userId, from, to, json, context, writerSignKeys[], newContext)` memindahkan satu
+    record ke key kandidat saat rotasi.
   - `openFamilyEnvelope(familyKey, json, context, signerPublicKey)` dan
     `resealFamilyEnvelope(session, userId, familyKey, json, context, retainedKeys[], newContext)` untuk data family.
 - Facade membangun graf sendiri (tanpa Koin): `DefaultAccountCrypto(...)` + `HybridEnvelopeCryptor(rsa, aes)`

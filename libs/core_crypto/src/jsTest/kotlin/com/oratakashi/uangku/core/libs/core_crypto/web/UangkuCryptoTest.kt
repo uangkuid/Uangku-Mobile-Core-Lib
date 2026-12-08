@@ -387,6 +387,28 @@ class UangkuCryptoTest {
             arrayOf(owner.signPublicKeyBase64),
         ).await()
 
+        // The rotation moves the family name to the new key at the next revision.
+        val moved = crypto.rekeyFamilyEnvelope(
+            owner, userId, created.familyKey, rotated.familyKey, sealedName, name, arrayOf(owner.signPublicKeyBase64), next,
+        ).await()
+        assertEquals("Keluarga", crypto.openFamilyEnvelope(rotated.familyKey, moved, next, owner.signPublicKeyBase64).await())
+        assertEquals(
+            "SIGNATURE_INVALID",
+            rejectionOf(
+                crypto.rekeyFamilyEnvelope(
+                    owner, userId, created.familyKey, rotated.familyKey, sealedName, name, arrayOf(member.signPublicKeyBase64), next,
+                ),
+            ).code,
+        )
+        assertEquals(
+            "INVALID_ARGUMENT",
+            rejectionOf(
+                crypto.rekeyFamilyEnvelope(
+                    owner, userId, rotated.familyKey, created.familyKey, sealedName, name, arrayOf(owner.signPublicKeyBase64), next,
+                ),
+            ).code,
+        )
+
         memberKey.destroy()
         assertEquals("SESSION_DESTROYED", rejectionOf(crypto.openFamilyEnvelope(memberKey, sealedName, name, owner.signPublicKeyBase64)).code)
     }
