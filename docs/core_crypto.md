@@ -149,9 +149,14 @@ yang memberi.
     - Kalau app sudah mengunggah record tapi kandidatnya tidak ada di simpanan (mis. storage hilang), jangan
       commit. Panggil `DELETE …/rotation` supaya semua staging dibuang, lalu mulai dari awal. Commit di atas staging
       yang disegel ke kandidat lain akan menyegel sebagian data ke key yang tidak dipegang siapa pun.
-  - **Penerima yang sama sampai versi itu di-commit.** Selama rotasi berjalan, server menolak perubahan anggota
-    (423). Di antara dua rotasi untuk versi yang sama (setelah abort atau kedaluwarsa), jangan mengeluarkan anggota.
-    Commit dulu versi itu dengan `member_keys` simpanan, lalu keluarkan anggotanya, lalu rotasi lagi ke versi + 1.
+  - **Mengeluarkan anggota: revoke dulu, baru rotasi** (urutan `encryption.md` §9). Selama rotasi berjalan, server
+    menolak perubahan anggota (423), jadi abort dulu rotasi yang sedang berjalan.
+    - Belum ada kandidat yang wrap-nya pernah diunggah: revoke, lalu `rotate` ke versi berikutnya tanpa anggota itu.
+    - Sudah ada kandidat simpanan untuk versi N: revoke, lalu commit kandidat N itu (rotasi baru untuk N, segel ulang,
+      commit) dengan `member_keys` simpanan **tanpa** anggota yang dikeluarkan, lalu segera `rotate` ke N + 1 tanpa
+      mereka. N + 1 menyegel ulang semua data. Jangan membuat kandidat baru untuk N: wrap kandidat N untuk anggota
+      itu sudah ditandatangani dan pernah dikirim, jadi server yang dibobol bisa memberikannya. Anggap data yang
+      ditulis di bawah N sampai N + 1 di-commit bisa dibaca anggota yang dikeluarkan.
     - Kalau seorang anggota keluar sendiri di antara dua rotasi, server menolak `member_keys` yang masih memuatnya.
       Commit tanpa dia, lalu segera rotasi lagi ke versi + 1: dia mungkin masih memegang wrap kandidat itu.
     - Kalau anggota mengganti key-nya (`409` + `data.user_id`), bungkus ulang kandidat yang sama untuknya dengan

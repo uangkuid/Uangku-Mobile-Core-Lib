@@ -72,8 +72,11 @@ class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
  * `key.keyVersion` and [memberKeys] (none of it is secret). Reopen the candidate from your own wrap
  * (`memberKeys[0]`) with [FamilyKeyring.open], your own `signPublicKeyBase64` as the granter key. Keep the
  * saved candidate through aborts and expiries; drop it only once this version has committed (yours, or
- * another key that `my-key` then shows). Revoke members only after that commit. If the saved candidate is
- * lost after an upload, abort the rotation (dropping its staging) instead of committing. See
- * `docs/core_crypto.md`.
+ * another key that `my-key` then shows). If the saved candidate is lost after an upload, abort the rotation
+ * (dropping its staging) instead of committing.
+ *
+ * To remove a member, revoke first, then rotate. With a saved candidate for this version, commit it
+ * without the removed member's wrap and rotate again to the next version right away: their wrap of this
+ * candidate was already sent. See `docs/core_crypto.md`.
  */
 class RotatedFamilyKey(val key: FamilyKey, val memberKeys: List<MemberKey>)

@@ -193,8 +193,9 @@ class RotatedFamilyKeyResult internal constructor(
      * Right after `rotateFamilyKey`, before uploading anything, persist the family id, [publicKeyBase64],
      * [keyVersion] and [memberKeys] (e.g. IndexedDB; none of it is secret). Reopen the candidate from your
      * own wrap (`memberKeys[0]`) with [UangkuCrypto.openFamilyKey], your own `signPublicKeyBase64` as the
-     * granter key. Keep it through aborts and expiries until this version has committed, and revoke members
-     * only after that. If it is lost after an upload, abort the rotation instead of committing.
+     * granter key. Keep it through aborts and expiries until this version has committed. If it is lost after an
+     * upload, abort the rotation instead of committing. To remove a member, revoke first, then commit this
+     * candidate without their wrap and rotate again to the next version right away.
      */
     val familyKey: FamilyKey,
 )
