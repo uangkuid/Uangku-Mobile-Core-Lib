@@ -123,6 +123,9 @@ yang memberi.
   - Menghasilkan `key_version + 1`, dengan diri sendiri di urutan pertama, lalu tiap anggota.
   - Trust semua anggota dicek **sebelum** RSA-4096 dibuat.
   - `members` yang berisi user ganda atau diri sendiri → `IllegalArgumentException`.
+  - **Jangan destroy key lama setelah rotasi.** Data yang disegel sebelum rotasi hanya bisa dibuka dengan private
+    key lama, dan server tidak lagi menyajikan wrap-nya setelah `key_version` naik. Key lama dibuang hanya kalau
+    semua data itu sudah tidak perlu dibaca lagi. Migrasi data ke key baru belum diatur di kontrak.
 - Data family (nama family, wallet family dan transaksinya) memakai `HybridEnvelopeCryptor`: segel ke
   `FamilyKey.publicKeyBase64` dan buka dengan `FamilyKey.privateKeyPem`. `FamilyKey.destroy()` dipanggil saat
   logout atau keluar dari family.

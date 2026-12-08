@@ -38,6 +38,10 @@ ada di bawah.
 - iOS test (butuh macOS).
 - Integrasi FE (Uangku-FE) dan app mobile.
 - Publish snapshot npm terjadi otomatis setelah merge ke `dev`.
+- **Data family setelah rotasi** (ditemukan CodeRabbit di PR #8). Data yang disegel ke key lama hanya bisa dibuka
+  dengan private key lama, dan server hanya menyimpan wrap untuk `key_version` saat ini. Dokumentasi sekarang
+  meminta key lama tetap disimpan. Migrasi (re-seal ke key baru) atau riwayat wrap per `key_version` di server belum
+  ada di kontrak BE §9, dan itu perlu diputuskan.
 
 ## Decisions made
 

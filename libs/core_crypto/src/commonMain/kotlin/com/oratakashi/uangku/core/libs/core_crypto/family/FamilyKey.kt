@@ -11,8 +11,11 @@ import com.oratakashi.uangku.core.libs.core_crypto.key.SecretBytes
  * wrapped private key and proved [publicKeyBase64] is its public half. Seal family data to
  * [publicKeyBase64], never to a `public_key` re-read from a later server response.
  *
- * [privateKeyPem] (PKCS#8 PEM bytes) opens family data. Call [destroy] on logout and when leaving
- * the family.
+ * [privateKeyPem] (PKCS#8 PEM bytes) opens family data sealed for this [keyVersion]. Call [destroy]
+ * on logout and when leaving the family.
+ *
+ * After a rotation, keep this key while data sealed to it is still read: that data only opens with
+ * this private key, and the server no longer serves its wrap once `key_version` moved on.
  *
  * @since 8 December 2026
  */
@@ -54,5 +57,8 @@ class MemberKey(
 /** A new family's key (`key_version` 1) and its creator's own wrap (`POST /family`). */
 class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
 
-/** The next key pair and one wrap per key holder, the rotating admin first (`rotate-key`). */
+/**
+ * The next key pair and one wrap per key holder, the rotating admin first (`rotate-key`). Seal new
+ * data to [key]; keep the previous [FamilyKey], which alone still opens data sealed before.
+ */
 class RotatedFamilyKey(val key: FamilyKey, val memberKeys: List<MemberKey>)

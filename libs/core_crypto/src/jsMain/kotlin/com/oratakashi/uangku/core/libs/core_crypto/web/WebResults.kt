@@ -183,6 +183,9 @@ class RotatedFamilyKeyResult internal constructor(
     val keyVersion: Int,
     /** Send as `member_keys`: the rotating admin first, then every member given. */
     val memberKeys: Array<MemberKeyResult>,
-    /** The new open family key. Destroy the previous one once the server accepted the rotation. */
+    /**
+     * The new open family key. Seal new family data to it. Keep the previous key: data sealed before
+     * the rotation opens only with it, and the server no longer serves its wrap.
+     */
     val familyKey: FamilyKey,
 )
