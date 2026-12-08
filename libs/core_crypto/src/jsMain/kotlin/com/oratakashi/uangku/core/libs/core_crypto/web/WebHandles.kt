@@ -3,6 +3,7 @@
 package com.oratakashi.uangku.core.libs.core_crypto.web
 
 import com.oratakashi.uangku.core.libs.core_crypto.key.SecretBytes
+import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyKey as CoreFamilyKey
 import com.oratakashi.uangku.core.libs.core_crypto.account.LoginPreparation as CoreLoginPreparation
 import com.oratakashi.uangku.core.libs.core_crypto.account.UnlockedSession as CoreUnlockedSession
 
@@ -63,5 +64,29 @@ class CacheKey internal constructor(internal val core: SecretBytes) {
     val isDestroyed: Boolean get() = core.isDestroyed
 
     /** Zeroizes the held cache key. Idempotent. */
+    fun destroy() = core.destroy()
+}
+
+/**
+ * Opaque handle to an open family key ([UangkuCrypto.createFamilyKey], [UangkuCrypto.openFamilyKey],
+ * [UangkuCrypto.rotateFamilyKey]). [publicKeyBase64] is proved to be the family key's public half:
+ * seal family data to it, never to a `public_key` from a later response. Destroy it on logout and
+ * when leaving the family. Same zeroization limits as [UnlockedSession].
+ */
+@JsExport
+class FamilyKey internal constructor(internal val core: CoreFamilyKey) {
+
+    val familyId: String get() = core.familyId
+
+    /** The `key_version` this key pair belongs to. */
+    val keyVersion: Int get() = core.keyVersion.toInt()
+
+    /** The family `public_key` (`base64(PEM SPKI)`), verified. */
+    val publicKeyBase64: String get() = core.publicKeyBase64
+
+    /** True once [destroy] has run; methods receiving this handle will then reject. */
+    val isDestroyed: Boolean get() = core.isDestroyed
+
+    /** Zeroizes the private key. Idempotent. */
     fun destroy() = core.destroy()
 }

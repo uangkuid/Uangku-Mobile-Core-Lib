@@ -100,6 +100,33 @@ sig = ECDSA-P256(signPriv, "uangku-sig-v3" ‖ 0x00 ‖ lp(aad) ‖ lp(kid) ‖ 
 - `resetCredentials(…)` — kedua keypair baru, **data lama tak terbaca** (batasan E2EE jujur); fingerprint
   berubah, jadi pemegang pin lain akan melihat `Changed`.
 
+## Family key (`family/FamilyKeyring`)
+
+Kontrak: `Uangku-BE/docs/encryption.md` §9. Satu keypair RSA per family per `key_version`. Private key-nya
+dibungkus untuk tiap anggota sebagai envelope v3 dengan konteks
+`(family_member_keys, user id anggota, wrapped_private_key, id family, key_version)` dan ditandatangani admin
+yang memberi.
+
+- `create(familyId, session, userId)` → `NewFamilyKey(key, ownMemberKey)`: dipakai untuk `POST /family`
+  (`public_key` dan `wrapped_private_key`), dengan `key_version` 1.
+- `grant(key, session, userId, member, trust)` → `MemberKey`: dipakai untuk `member-key`. Key hanya dibungkus
+  kalau `MemberTrust` menerima key anggota itu; kalau tidak → `UntrustedKey`.
+  - Mobile memakai `PinnedMemberTrust(KeyPinStore)` (ada di Koin sebagai `MemberTrust`).
+  - Web memakai `SafetyNumberTrust`, yaitu safety number yang sudah dikonfirmasi app per user id.
+- `open(familyId, keyVersion, familyPublicKey, wrap, session, userId, granterSignKeys)` → `FamilyKey`: dipakai
+  untuk `my-key`.
+  - Tanda tangan pemberi diverifikasi dengan key dari pin pembaca. Kalau gagal → `SignatureInvalid`.
+  - Setelah itu dibuktikan bahwa `public_key` family adalah pasangan private key yang terbuka. Kalau bukan →
+    `KeyMismatch`. Karena itu data family selalu disegel ke `FamilyKey.publicKeyBase64`, tidak pernah ke key
+    yang dibaca ulang dari server.
+- `rotate(current, session, userId, members, trust)` → `RotatedFamilyKey`: dipakai untuk `rotate-key`.
+  - Menghasilkan `key_version + 1`, dengan diri sendiri di urutan pertama, lalu tiap anggota.
+  - Trust semua anggota dicek **sebelum** RSA-4096 dibuat.
+  - `members` yang berisi user ganda atau diri sendiri → `IllegalArgumentException`.
+- Data family (nama family, wallet family dan transaksinya) memakai `HybridEnvelopeCryptor`: segel ke
+  `FamilyKey.publicKeyBase64` dan buka dengan `FamilyKey.privateKeyPem`. `FamilyKey.destroy()` dipanggil saat
+  logout atau keluar dari family.
+
 ## DI
 
 ```kotlin
@@ -214,8 +241,21 @@ try {
   key orang lain. Web tidak punya pin store aman; app menyimpan hasil verifikasinya sendiri.
 - Envelope: `sealEnvelope(session, userId, recipientPublicKey, context, plaintext)`,
   `openEnvelope(session, json, context, signerPublicKey)`, `envelopeSigner(json)` → `kid`.
+- Family (§ Family key di atas). Handle `FamilyKey` (`familyId`, `keyVersion`, `publicKeyBase64` yang sudah
+  terverifikasi, `destroy()`):
+  - `createFamilyKey(session, userId, familyId)` → `{ publicKeyBase64, keyVersion, wrappedPrivateKey, familyKey }`,
+    dipakai untuk `POST /family`. Nama family disegel lewat `sealEnvelope(session, userId, familyKey.publicKeyBase64, …)`.
+  - `openFamilyKey(session, userId, familyId, keyVersion, familyPublicKey, wrappedPrivateKey, granterSignKeys[])`
+    → `FamilyKey`, untuk `my-key`. Bisa reject `SIGNATURE_INVALID` atau `KEY_MISMATCH`.
+  - `grantFamilyKey(session, userId, familyKey, new FamilyMemberInput(userId, publicKey, signPublicKey,
+    verifiedSafetyNumber))` → `{ userId, wrappedPrivateKey, recipientPublicKeyBase64 }`, untuk `member-key`.
+    Safety number yang tidak ada atau tidak cocok → `UNTRUSTED_KEY`.
+  - `rotateFamilyKey(session, userId, current, members[])` → `{ publicKeyBase64, keyVersion, memberKeys[], familyKey }`,
+    untuk `rotate-key`. `members` adalah anggota lain, tanpa diri sendiri.
+  - `openFamilyEnvelope(familyKey, json, context, signerPublicKey)` dan
+    `resealFamilyEnvelope(session, userId, familyKey, json, context, retainedKeys[], newContext)` untuk data family.
 - Facade membangun graf sendiri (tanpa Koin): `DefaultAccountCrypto(...)` + `HybridEnvelopeCryptor(rsa, aes)`
-  (signer default `EcdsaSigner()`).
+  (signer default `EcdsaSigner()`) + `FamilyKeyring(rsa, envelope)`.
 
 **Batasan zeroization (jujur).** `destroy()` menolkan `ByteArray` Kotlin (unlockKey, PEM private key).
 Yang **tidak** bisa dijamin terhapus: string password & Secret Key (immutable, dikelola GC — baik milik

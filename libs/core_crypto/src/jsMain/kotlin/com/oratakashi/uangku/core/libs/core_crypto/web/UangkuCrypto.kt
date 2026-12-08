@@ -14,6 +14,10 @@ import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.EnvelopeContext
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCodec
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCryptor
+import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyKeyring
+import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyMember
+import com.oratakashi.uangku.core.libs.core_crypto.family.MemberKey
+import com.oratakashi.uangku.core.libs.core_crypto.family.SafetyNumberTrust
 import com.oratakashi.uangku.core.libs.core_crypto.identity.KeyFingerprint
 import com.oratakashi.uangku.core.libs.core_crypto.kdf.KdfParameters
 import com.oratakashi.uangku.core.libs.core_crypto.kdf.Pbkdf2HkdfKeyDerivationEngine
@@ -60,6 +64,7 @@ class UangkuCrypto {
         )
     private val hybridEnvelope = HybridEnvelopeCryptor(asymmetricCryptor, symmetricCipher)
     private val cacheKeyring = LocalCacheKeyring(symmetricCipher)
+    private val familyKeyring = FamilyKeyring(asymmetricCryptor, hybridEnvelope)
 
     /**
      * The contract's default PBKDF2 iteration count for new registrations (600 000). An instance
@@ -263,6 +268,139 @@ class UangkuCrypto {
         )
         HybridEnvelopeCodec.encode(envelope)
     }
+
+    /**
+     * A new family's key pair (`key_version` 1), its private key wrapped for this [session] as
+     * [userId]. [familyId] is the id the app makes for `POST /family` (lowercase UUID). Generating
+     * an RSA-4096 pair takes a few seconds.
+     */
+    fun createFamilyKey(session: UnlockedSession, userId: String, familyId: String): Promise<NewFamilyKeyResult> =
+        launch {
+            ensureAlive(session.isDestroyed)
+            val created = familyKeyring.create(familyId, session.core, userId)
+            NewFamilyKeyResult(
+                publicKeyBase64 = created.key.publicKeyBase64,
+                keyVersion = created.key.keyVersion.toInt(),
+                wrappedPrivateKey = HybridEnvelopeCodec.encode(created.ownMemberKey.wrappedPrivateKey),
+                familyKey = FamilyKey(created.key),
+            )
+        }
+
+    /**
+     * Opens this user's wrap of the family key from `GET /family/{id}/my-key` ([familyPublicKeyBase64],
+     * [keyVersion], [wrappedPrivateKey]). [granterSignPublicKeysBase64] are the `sign_public_key`(s)
+     * of the wrap's signer ([envelopeSigner]) from the app's verified pins: `session.signPublicKeyBase64`
+     * when this user created or last rotated the family.
+     *
+     * Rejects with `SIGNATURE_INVALID` if none of them signed this wrap, and `KEY_MISMATCH` if
+     * [familyPublicKeyBase64] is not the public half of the family key.
+     */
+    fun openFamilyKey(
+        session: UnlockedSession,
+        userId: String,
+        familyId: String,
+        keyVersion: Int,
+        familyPublicKeyBase64: String,
+        wrappedPrivateKey: String,
+        granterSignPublicKeysBase64: Array<String>,
+    ): Promise<FamilyKey> = launch {
+        ensureAlive(session.isDestroyed)
+        val key = familyKeyring.open(
+            familyId, keyVersion.toLong(), familyPublicKeyBase64, HybridEnvelopeCodec.decode(wrappedPrivateKey),
+            session.core, userId, granterSignPublicKeysBase64.toList(),
+        )
+        FamilyKey(key)
+    }
+
+    /**
+     * Wraps [familyKey] for [member] (`POST /family/{id}/member-key`), signed by this [session] as
+     * [userId]. Rejects with `UNTRUSTED_KEY` (nothing wrapped) unless the member's keys give the
+     * safety number confirmed with them.
+     */
+    fun grantFamilyKey(
+        session: UnlockedSession,
+        userId: String,
+        familyKey: FamilyKey,
+        member: FamilyMemberInput,
+    ): Promise<MemberKeyResult> = launch {
+        ensureAlive(session.isDestroyed || familyKey.isDestroyed)
+        familyKeyring.grant(familyKey.core, session.core, userId, member.toCore(), trustOf(arrayOf(member))).toResult()
+    }
+
+    /**
+     * A new family key pair at `current.keyVersion + 1` (`POST /family/{id}/rotate-key`), wrapped for
+     * this user and each of [members]: every other member who keeps the key, without this user.
+     * Every member must pass the safety-number check before anything is generated (`UNTRUSTED_KEY`);
+     * a repeated user or this user among [members] rejects with `INVALID_ARGUMENT`.
+     */
+    fun rotateFamilyKey(
+        session: UnlockedSession,
+        userId: String,
+        current: FamilyKey,
+        members: Array<FamilyMemberInput>,
+    ): Promise<RotatedFamilyKeyResult> = launch {
+        ensureAlive(session.isDestroyed || current.isDestroyed)
+        val rotated = familyKeyring.rotate(
+            current.core, session.core, userId, members.map { it.toCore() }, trustOf(members),
+        )
+        RotatedFamilyKeyResult(
+            publicKeyBase64 = rotated.key.publicKeyBase64,
+            keyVersion = rotated.key.keyVersion.toInt(),
+            memberKeys = rotated.memberKeys.map { it.toResult() }.toTypedArray(),
+            familyKey = FamilyKey(rotated.key),
+        )
+    }
+
+    /**
+     * [openEnvelope] for family data (family name, family wallets and their transactions): decrypts
+     * with [familyKey] after verifying the writer's [signerPublicKeyBase64] from the app's pins.
+     */
+    fun openFamilyEnvelope(
+        familyKey: FamilyKey,
+        envelopeJson: String,
+        context: EnvelopeContextInput,
+        signerPublicKeyBase64: String,
+    ): Promise<String> = launch {
+        ensureAlive(familyKey.isDestroyed)
+        hybridEnvelope.open(
+            familyKey.core.privateKeyPem, HybridEnvelopeCodec.decode(envelopeJson), context.toCore(), signerPublicKeyBase64,
+        ).decodeToString()
+    }
+
+    /**
+     * [resealEnvelope] for family data: opens with [familyKey] against the writer's retained keys,
+     * then seals to `familyKey.publicKeyBase64` for [newContext], signed by this [session] as [userId].
+     */
+    fun resealFamilyEnvelope(
+        session: UnlockedSession,
+        userId: String,
+        familyKey: FamilyKey,
+        envelopeJson: String,
+        context: EnvelopeContextInput,
+        retainedSignerKeysBase64: Array<String>,
+        newContext: EnvelopeContextInput,
+    ): Promise<String> = launch {
+        ensureAlive(session.isDestroyed || familyKey.isDestroyed)
+        val envelope = hybridEnvelope.reseal(
+            familyKey.core.privateKeyPem,
+            HybridEnvelopeCodec.decode(envelopeJson),
+            context.toCore(),
+            retainedSignerKeysBase64.toList(),
+            familyKey.core.publicKeyBase64,
+            newContext.toCore(),
+            session.core.signer(userId),
+        )
+        HybridEnvelopeCodec.encode(envelope)
+    }
+
+    private fun FamilyMemberInput.toCore() = FamilyMember(userId, publicKeyBase64, signPublicKeyBase64)
+
+    private fun trustOf(members: Array<FamilyMemberInput>) = SafetyNumberTrust(
+        members.mapNotNull { member -> member.verifiedSafetyNumber?.let { member.userId to it } }.toMap(),
+    )
+
+    private fun MemberKey.toResult() =
+        MemberKeyResult(userId, HybridEnvelopeCodec.encode(wrappedPrivateKey), recipientPublicKeyBase64)
 
     private fun EnvelopeContextInput.toCore() =
         EnvelopeContext(table, recordId, field, scope, revision.toLong())
