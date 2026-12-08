@@ -15,6 +15,7 @@ import com.oratakashi.uangku.core.libs.core_crypto.storage.InMemorySecureStorage
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
@@ -179,6 +180,30 @@ class FamilyKeyringTest {
         current.destroy()
         assertFailsWith<IllegalArgumentException> { keyring.rotate(current, owner, ownerId, listOf(member), trust) }
         assertFailsWith<IllegalArgumentException> { keyring.grant(current, owner, ownerId, member, trust) }
+    }
+
+    @Test
+    fun rotate_wraps_only_the_members_the_trust_check_saw() = runTest(timeout = timeout) {
+        val owner = session()
+        val member = session()
+        val intruder = session()
+        val current = keyring.create(familyId, owner, ownerId).key
+        val kept = member.asMember(memberId)
+        val members = mutableListOf(kept)
+        // The caller's list changes once the check is done, while the new key is generated.
+        val trust = MemberTrust { checked ->
+            assertEquals(kept.userId, checked.userId)
+            members[0] = FamilyMember(memberId, intruder.publicKeyBase64, intruder.signPublicKeyBase64)
+        }
+
+        val rotated = keyring.rotate(current, owner, ownerId, members, trust)
+
+        assertEquals(kept.publicKeyBase64, rotated.memberKeys[1].recipientPublicKeyBase64)
+        val ownerKeys = listOf(owner.signPublicKeyBase64)
+        keyring.open(familyId, 2, rotated.key.publicKeyBase64, rotated.memberKeys[1].wrappedPrivateKey, member, memberId, ownerKeys)
+        assertFails {
+            keyring.open(familyId, 2, rotated.key.publicKeyBase64, rotated.memberKeys[1].wrappedPrivateKey, intruder, memberId, ownerKeys)
+        }
     }
 
     @Test

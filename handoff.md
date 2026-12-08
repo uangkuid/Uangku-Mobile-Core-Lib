@@ -28,7 +28,7 @@ ada di bawah.
   - method `createFamilyKey`, `openFamilyKey`, `grantFamilyKey`, `rotateFamilyKey`, `openFamilyEnvelope`,
     `resealFamilyEnvelope`.
 - Test baru:
-  - `commonTest/family/FamilyKeyringTest` (9 test, termasuk `rekey`);
+  - `commonTest/family/FamilyKeyringTest` (10 test, termasuk `rekey`);
   - `jsTest/web/UangkuCryptoTest.family_key_is_created_granted_to_a_verified_member_opened_and_rotated`.
   - Tidak ada test lama yang diubah.
 - Docs: `docs/core_crypto.md` (bagian "Family key" dan daftar API web).
@@ -59,7 +59,7 @@ ada di bawah.
 Build dan test hijau. Sudah di-commit ke PR #8.
 
 **Hasil test** (WSL, JDK 17, 8 Desember 2026), semuanya 0 failure dan 0 skipped:
-- `core_crypto`: `testAndroidHostTest` 127 (sebelumnya 118), `jsNodeTest` 142 (sebelumnya 132), `jsBrowserTest` 142.
+- `core_crypto`: `testAndroidHostTest` 128 (sebelumnya 118), `jsNodeTest` 143 (sebelumnya 132), `jsBrowserTest` 143.
   `jsBrowserTest` butuh `CHROME_BIN`; di sini memakai Chromium Playwright.
 - `allTests` semua modul hijau, dan `compileAndroidDeviceTest` OK.
 - `jsBrowserProductionLibraryDistribution` OK. `.d.mts` memuat `FamilyKey`, `FamilyMemberInput`, dan keenam method family.

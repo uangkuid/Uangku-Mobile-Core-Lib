@@ -132,12 +132,32 @@ yang memberi.
     `KeyMismatch` sama-sama lolos.
   - Kandidat baru dihancurkan kalau rotasi di-abort atau kedaluwarsa, atau kalau `my-key` menunjukkan key lain
     yang memegang versi itu. Setelah itu key tersebut yang dibuka.
-  - **Batasan yang diketahui:** kalau sebuah kandidat sudah dikirim di commit lalu rotasinya di-abort, dan rotasi
-    berikutnya memakai versi yang sama, server yang dibobol tetap bisa menyajikan kandidat lama itu kepada
-    sebagian anggota. Akibatnya terbatas pada ketersediaan data, bukan kerahasiaan, karena private key-nya hanya
-    dibungkus untuk anggota. Data yang ditulis anggota itu tidak bisa dibuka anggota lain, dan ia sendiri gagal
-    membuka data mereka. Ini termasuk kelas yang sama dengan menahan atau menyajikan versi lama (`encryption.md`
-    §4.3). Menutupnya sepenuhnya butuh log transparansi key family, dan itu pekerjaan terpisah.
+  - **Bertahan saat app ditutup.** `FamilyKey` hanya ada di memori. Karena itu, sebelum commit pertama dikirim,
+    app menyimpan kandidat di penyimpanan lokal yang persisten (mobile: storage app; web: IndexedDB). Yang disimpan
+    adalah `publicKeyBase64`, `keyVersion`, dan seluruh `memberKeys` (wrap dan `recipientPublicKeyBase64` per
+    anggota). Tidak ada yang rahasia: private key kandidat hanya ada di dalam wrap.
+    - Setelah app dibuka atau login ulang, kandidat dibuka kembali dari wrap milik admin sendiri (`memberKeys[0]`)
+      dengan `open(familyId, keyVersion, publicKey simpanan, wrap sendiri, session, userId,
+      listOf(session.signPublicKeyBase64))` (JS: `openFamilyKey`). Signing key-nya diambil dari sesi admin sendiri,
+      bukan dari server. Tanda tangan dan `KeyMismatch` tetap diperiksa, jadi simpanan lokal yang diubah orang lain
+      tidak akan terbuka.
+    - Commit lalu dicoba ulang dengan `public_key`, `key_version`, dan `member_keys` yang sama. `rotate` tidak
+      dipanggil lagi.
+    - Simpanan itu dihapus setelah commit diterima, atau setelah rotasi di-abort atau kedaluwarsa.
+  - **Anggota yang sama sampai rotasi selesai.** Selama rotasi berjalan, server menolak perubahan anggota (423).
+    Kalau sebuah kandidat yang commit-nya sudah dikirim lalu ditinggalkan (rotasi di-abort atau kedaluwarsa),
+    rotasi berikutnya untuk versi yang sama wajib membungkus key untuk anggota yang **sama**. Mengeluarkan anggota
+    baru dilakukan setelah rotasi itu di-commit, lalu dilanjutkan dengan rotasi berikutnya (versi + 1).
+    - Kalau aturan ini dilanggar, anggota yang dikeluarkan masih memegang wrap kandidat yang ditinggalkan.
+      Server yang dibobol bisa menyajikan kandidat itu kepada anggota yang tersisa, sehingga data baru mereka bisa
+      dibaca oleh anggota yang dikeluarkan.
+    - Dengan aturan ini, kandidat yang ditinggalkan punya penerima yang sama dengan key yang di-commit.
+  - **Batasan yang diketahui:** server yang dibobol tetap bisa menyajikan kandidat yang ditinggalkan, atau versi
+    key yang lebih lama, kepada perangkat yang belum pernah melihat versi yang lebih baru. Dengan dua aturan di atas,
+    penerimanya sama dengan versi yang sah, jadi akibatnya sama dengan menyajikan versi lama (`encryption.md` §4.3):
+    data yang ditulis perangkat itu bisa tidak terbaca oleh anggota lain. Lib belum bisa menegakkan kedua aturan
+    itu sendiri, karena status rotasi disimpan app. Menutup celah ini sepenuhnya butuh log transparansi atau
+    perbandingan fingerprint family key antar anggota, dan itu pekerjaan terpisah.
 - `rekey(from, to, envelope, context, writerSignKeys, newContext, session, userId)` → envelope baru: memindahkan satu
   record data family ke key kandidat. Isinya `reseal` dengan private key `from`, disegel ke `to.publicKeyBase64`
   untuk revisi berikutnya, dan ditandatangani admin yang merotasi.

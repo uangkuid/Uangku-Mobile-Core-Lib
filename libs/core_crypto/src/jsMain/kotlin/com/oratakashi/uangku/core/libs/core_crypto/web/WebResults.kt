@@ -190,6 +190,11 @@ class RotatedFamilyKeyResult internal constructor(
      * `409` for missing or changed records, or no clear answer, with this same result, never with a new
      * `rotateFamilyKey` (each pair you send is signed for this `key_version`). Destroy it only when the
      * rotation is aborted or expired, or when `my-key` shows another key holds this version.
+     *
+     * Before the first commit, persist [publicKeyBase64], [keyVersion] and [memberKeys] (e.g. IndexedDB;
+     * none of it is secret). After a reload, reopen the candidate from your own wrap (`memberKeys[0]`) with
+     * [UangkuCrypto.openFamilyKey], your own `signPublicKeyBase64` as the granter key, and retry the commit
+     * with the saved values. An abandoned candidate's next attempt at this version wraps the same members.
      */
     val familyKey: FamilyKey,
 )

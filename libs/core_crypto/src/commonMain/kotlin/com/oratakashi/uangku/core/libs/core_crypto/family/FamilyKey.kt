@@ -68,5 +68,11 @@ class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
  * sent is signed by you for this `key_version`, so a second one would let the server hand other members a
  * key that was never committed. Destroy it only when the rotation is aborted or expired, or when `my-key`
  * shows that another key holds this version, and then open that key.
+ *
+ * To survive an app restart, persist `key.publicKeyBase64`, `key.keyVersion` and [memberKeys] before the
+ * first commit (none of it is secret), and after login reopen the candidate from your own wrap
+ * (`memberKeys[0]`) with [FamilyKeyring.open], your own `signPublicKeyBase64` as the granter key. If a
+ * sent candidate is abandoned, wrap the next attempt at this version for the same members: revoke someone
+ * only after a rotation has committed. See `docs/core_crypto.md`.
  */
 class RotatedFamilyKey(val key: FamilyKey, val memberKeys: List<MemberKey>)

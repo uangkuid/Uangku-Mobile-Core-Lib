@@ -113,16 +113,19 @@ class FamilyKeyring(
         trust: MemberTrust,
     ): RotatedFamilyKey {
         ensureAlive(current)
-        val ids = members.map { it.userId }
+        // One copy for the checks and the wraps: a caller's list that changes while the key is
+        // generated must not get a member wrapped that the trust check never saw.
+        val snapshot = members.toList()
+        val ids = snapshot.map { it.userId }
         require(ids.toSet().size == ids.size && userId !in ids) { "Each member once, without the rotating admin" }
         val keyVersion = current.keyVersion + 1
         wrapContext(current.familyId, userId, keyVersion)
-        members.forEach { trust.requireVerified(it) }
+        snapshot.forEach { trust.requireVerified(it) }
 
         val next = generate(current.familyId, keyVersion)
         try {
             val own = wrap(next, userId, session.publicKeyBase64, session, userId)
-            val others = members.map { wrap(next, it.userId, it.publicKeyBase64, session, userId) }
+            val others = snapshot.map { wrap(next, it.userId, it.publicKeyBase64, session, userId) }
             return RotatedFamilyKey(next, listOf(own) + others)
         } catch (e: Throwable) {
             next.destroy()
