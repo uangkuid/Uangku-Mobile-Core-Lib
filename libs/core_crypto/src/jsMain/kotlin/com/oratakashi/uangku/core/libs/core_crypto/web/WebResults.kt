@@ -186,15 +186,15 @@ class RotatedFamilyKeyResult internal constructor(
     /**
      * The candidate family key. Re-seal every record of the rotation's manifest to it
      * ([UangkuCrypto.rekeyFamilyEnvelope]) before the commit, and use it for new data only after the
-     * commit accepted this exact `key_version`. Keep it for the whole rotation: retry a commit that got a
-     * `409` for missing or changed records, or no clear answer, with this same result, never with a new
-     * `rotateFamilyKey` (each pair you send is signed for this `key_version`). Destroy it only when the
-     * rotation is aborted or expired, or when `my-key` shows another key holds this version.
+     * commit accepted this exact `key_version`. One candidate per `key_version`: call `rotateFamilyKey` once
+     * for a version and reuse this result for every later attempt at it, after a `409`, an abort, an expiry
+     * or a reload (each pair you send is signed for this `key_version`).
      *
-     * Before the first commit, persist [publicKeyBase64], [keyVersion] and [memberKeys] (e.g. IndexedDB;
-     * none of it is secret). After a reload, reopen the candidate from your own wrap (`memberKeys[0]`) with
-     * [UangkuCrypto.openFamilyKey], your own `signPublicKeyBase64` as the granter key, and retry the commit
-     * with the saved values. An abandoned candidate's next attempt at this version wraps the same members.
+     * Right after `rotateFamilyKey`, before uploading anything, persist the family id, [publicKeyBase64],
+     * [keyVersion] and [memberKeys] (e.g. IndexedDB; none of it is secret). Reopen the candidate from your
+     * own wrap (`memberKeys[0]`) with [UangkuCrypto.openFamilyKey], your own `signPublicKeyBase64` as the
+     * granter key. Keep it through aborts and expiries until this version has committed, and revoke members
+     * only after that. If it is lost after an upload, abort the rotation instead of committing.
      */
     val familyKey: FamilyKey,
 )

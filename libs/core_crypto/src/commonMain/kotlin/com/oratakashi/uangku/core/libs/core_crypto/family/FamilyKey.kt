@@ -63,16 +63,17 @@ class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
  * a candidate: re-seal the family's data to it ([FamilyKeyring.rekey]) and send the commit; use it for
  * new data only after the server accepted this exact `key_version`.
  *
- * Keep it for the whole rotation: a commit answered with a `409` for missing or changed records, or with
- * no clear answer, is retried with this same candidate, never with a new one. Every pair whose wraps were
- * sent is signed by you for this `key_version`, so a second one would let the server hand other members a
- * key that was never committed. Destroy it only when the rotation is aborted or expired, or when `my-key`
- * shows that another key holds this version, and then open that key.
+ * One candidate per `key_version`: call [FamilyKeyring.rotate] once for a version, and use this same
+ * candidate for every later attempt at it (after a `409`, no clear answer, an abort, an expiry or a
+ * restart). Every pair whose wraps were sent is signed by you for this `key_version`, so a second one would
+ * let the server hand other members a key that was never committed.
  *
- * To survive an app restart, persist `key.publicKeyBase64`, `key.keyVersion` and [memberKeys] before the
- * first commit (none of it is secret), and after login reopen the candidate from your own wrap
- * (`memberKeys[0]`) with [FamilyKeyring.open], your own `signPublicKeyBase64` as the granter key. If a
- * sent candidate is abandoned, wrap the next attempt at this version for the same members: revoke someone
- * only after a rotation has committed. See `docs/core_crypto.md`.
+ * Right after [FamilyKeyring.rotate], before uploading anything, persist `familyId`, `key.publicKeyBase64`,
+ * `key.keyVersion` and [memberKeys] (none of it is secret). Reopen the candidate from your own wrap
+ * (`memberKeys[0]`) with [FamilyKeyring.open], your own `signPublicKeyBase64` as the granter key. Keep the
+ * saved candidate through aborts and expiries; drop it only once this version has committed (yours, or
+ * another key that `my-key` then shows). Revoke members only after that commit. If the saved candidate is
+ * lost after an upload, abort the rotation (dropping its staging) instead of committing. See
+ * `docs/core_crypto.md`.
  */
 class RotatedFamilyKey(val key: FamilyKey, val memberKeys: List<MemberKey>)

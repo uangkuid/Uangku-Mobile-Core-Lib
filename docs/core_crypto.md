@@ -125,38 +125,47 @@ yang memberi.
   - `members` yang berisi user ganda atau diri sendiri → `IllegalArgumentException`.
   - Key hasilnya masih berstatus **kandidat**. Data baru baru boleh disegel ke key itu setelah commit menerima
     `key_version` yang sama persis.
-  - **Satu kandidat per rotasi.** Commit yang dibalas `409` karena record hilang atau berubah, atau yang
-    hasilnya tidak jelas (mis. timeout), dicoba ulang dengan kandidat yang **sama**. Jangan memanggil `rotate`
-    lagi. Setiap pasangan yang wrap-nya sudah terkirim ditandatangani admin untuk `key_version` itu. Kalau ada dua,
-    server bisa memberikan pasangan yang tidak pernah di-commit kepada anggota lain, dan tanda tangan serta
-    `KeyMismatch` sama-sama lolos.
-  - Kandidat baru dihancurkan kalau rotasi di-abort atau kedaluwarsa, atau kalau `my-key` menunjukkan key lain
-    yang memegang versi itu. Setelah itu key tersebut yang dibuka.
-  - **Bertahan saat app ditutup.** `FamilyKey` hanya ada di memori. Karena itu, sebelum commit pertama dikirim,
-    app menyimpan kandidat di penyimpanan lokal yang persisten (mobile: storage app; web: IndexedDB). Yang disimpan
-    adalah `publicKeyBase64`, `keyVersion`, dan seluruh `memberKeys` (wrap dan `recipientPublicKeyBase64` per
-    anggota). Tidak ada yang rahasia: private key kandidat hanya ada di dalam wrap.
-    - Setelah app dibuka atau login ulang, kandidat dibuka kembali dari wrap milik admin sendiri (`memberKeys[0]`)
-      dengan `open(familyId, keyVersion, publicKey simpanan, wrap sendiri, session, userId,
-      listOf(session.signPublicKeyBase64))` (JS: `openFamilyKey`). Signing key-nya diambil dari sesi admin sendiri,
-      bukan dari server. Tanda tangan dan `KeyMismatch` tetap diperiksa, jadi simpanan lokal yang diubah orang lain
-      tidak akan terbuka.
-    - Commit lalu dicoba ulang dengan `public_key`, `key_version`, dan `member_keys` yang sama. `rotate` tidak
-      dipanggil lagi.
-    - Simpanan itu dihapus setelah commit diterima, atau setelah rotasi di-abort atau kedaluwarsa.
-  - **Anggota yang sama sampai rotasi selesai.** Selama rotasi berjalan, server menolak perubahan anggota (423).
-    Kalau sebuah kandidat yang commit-nya sudah dikirim lalu ditinggalkan (rotasi di-abort atau kedaluwarsa),
-    rotasi berikutnya untuk versi yang sama wajib membungkus key untuk anggota yang **sama**. Mengeluarkan anggota
-    baru dilakukan setelah rotasi itu di-commit, lalu dilanjutkan dengan rotasi berikutnya (versi + 1).
-    - Kalau aturan ini dilanggar, anggota yang dikeluarkan masih memegang wrap kandidat yang ditinggalkan.
-      Server yang dibobol bisa menyajikan kandidat itu kepada anggota yang tersisa, sehingga data baru mereka bisa
-      dibaca oleh anggota yang dikeluarkan.
-    - Dengan aturan ini, kandidat yang ditinggalkan punya penerima yang sama dengan key yang di-commit.
-  - **Batasan yang diketahui:** server yang dibobol tetap bisa menyajikan kandidat yang ditinggalkan, atau versi
-    key yang lebih lama, kepada perangkat yang belum pernah melihat versi yang lebih baru. Dengan dua aturan di atas,
-    penerimanya sama dengan versi yang sah, jadi akibatnya sama dengan menyajikan versi lama (`encryption.md` §4.3):
-    data yang ditulis perangkat itu bisa tidak terbaca oleh anggota lain. Lib belum bisa menegakkan kedua aturan
-    itu sendiri, karena status rotasi disimpan app. Menutup celah ini sepenuhnya butuh log transparansi atau
+  - **Satu kandidat per `key_version`.** Setiap pasangan key yang wrap-nya sudah terkirim ditandatangani admin
+    untuk `key_version` itu. Kalau ada dua pasangan, server bisa memberikan pasangan yang tidak pernah di-commit
+    kepada anggota lain, dan tanda tangan maupun `KeyMismatch` sama-sama lolos. Karena itu, untuk satu versi `rotate`
+    hanya dipanggil **sekali**. Semua percobaan berikutnya untuk versi itu, termasuk setelah `409`, timeout, abort,
+    kedaluwarsa, atau app ditutup, memakai kandidat yang sama.
+  - **Simpan kandidat sebelum mengunggah apa pun.** `FamilyKey` hanya ada di memori. Tepat setelah `rotate`, sebelum
+    record pertama disegel ulang dan diunggah, app menyimpan kandidat di penyimpanan lokal yang persisten (mobile:
+    storage app; web: IndexedDB). Yang disimpan adalah `familyId`, `publicKeyBase64`, `keyVersion`, dan seluruh
+    `memberKeys` (`userId`, wrap, dan `recipientPublicKeyBase64` per anggota). Tidak ada yang rahasia, karena private
+    key kandidat hanya ada di dalam wrap.
+    - Untuk membuka kembali kandidat (setelah app dibuka ulang, login ulang, atau rotasi baru untuk versi yang sama),
+      pakai wrap milik admin sendiri (`memberKeys[0]`): `open(familyId, keyVersion, publicKey simpanan, wrap sendiri,
+      session, userId, listOf(session.signPublicKeyBase64))` (JS: `openFamilyKey`). Signing key diambil dari sesi
+      admin sendiri, bukan dari server. Tanda tangan dan `KeyMismatch` tetap diperiksa, jadi simpanan lokal yang
+      diubah orang lain tidak akan terbuka.
+    - Commit dicoba ulang dengan `public_key`, `key_version`, dan `member_keys` simpanan. Kalau rotasinya sudah
+      di-abort atau kedaluwarsa, mulai rotasi baru untuk versi yang sama, segel ulang semua record ke kandidat yang
+      sama, lalu commit dengan `member_keys` simpanan.
+    - Simpanan itu **tidak** dihapus saat abort atau kedaluwarsa. Simpanan hanya dihapus setelah versi itu
+      di-commit: oleh commit sendiri, atau karena `my-key` menunjukkan versi itu (atau yang lebih baru) sudah
+      tersimpan dengan key lain, yang kemudian dibuka.
+    - Kalau app sudah mengunggah record tapi kandidatnya tidak ada di simpanan (mis. storage hilang), jangan
+      commit. Panggil `DELETE …/rotation` supaya semua staging dibuang, lalu mulai dari awal. Commit di atas staging
+      yang disegel ke kandidat lain akan menyegel sebagian data ke key yang tidak dipegang siapa pun.
+  - **Penerima yang sama sampai versi itu di-commit.** Selama rotasi berjalan, server menolak perubahan anggota
+    (423). Di antara dua rotasi untuk versi yang sama (setelah abort atau kedaluwarsa), jangan mengeluarkan anggota.
+    Commit dulu versi itu dengan `member_keys` simpanan, lalu keluarkan anggotanya, lalu rotasi lagi ke versi + 1.
+    - Kalau seorang anggota keluar sendiri di antara dua rotasi, server menolak `member_keys` yang masih memuatnya.
+      Commit tanpa dia, lalu segera rotasi lagi ke versi + 1: dia mungkin masih memegang wrap kandidat itu.
+    - Kalau anggota mengganti key-nya (`409` + `data.user_id`), bungkus ulang kandidat yang sama untuknya dengan
+      `grant`. Jangan memanggil `rotate` lagi.
+  - **Tidak menerima versi yang lebih lama.** App menyimpan `key_version` tertinggi yang pernah ia buka per family,
+    dan menolak `my-key` dengan versi yang lebih rendah. Aturan ini sama dengan anti-rollback revisi di
+    `encryption.md` §4.3. Tanpa aturan ini, setelah rotasi yang mengeluarkan anggota, server yang dibobol bisa
+    menyajikan pasangan lama yang masih sah. Data baru lalu tersegel ke key yang masih dipegang anggota yang sudah
+    dikeluarkan.
+  - **Batasan yang diketahui:** perangkat yang belum pernah melihat versi yang lebih baru (perangkat baru, atau
+    perangkat yang terus disajikan versi lama) tidak bisa membedakan versi lama yang sah dari versi terbaru. Di sana,
+    server yang dibobol masih bisa membuat data baru tersegel ke key yang masih dipegang anggota yang sudah
+    dikeluarkan. Lib belum menegakkan aturan-aturan di atas sendiri, karena status rotasi dan versi tertinggi disimpan
+    app. Menutup celah ini sepenuhnya butuh bukti tepercaya tentang key yang berlaku, misalnya log transparansi atau
     perbandingan fingerprint family key antar anggota, dan itu pekerjaan terpisah.
 - `rekey(from, to, envelope, context, writerSignKeys, newContext, session, userId)` → envelope baru: memindahkan satu
   record data family ke key kandidat. Isinya `reseal` dengan private key `from`, disegel ke `to.publicKeyBase64`
@@ -166,7 +175,7 @@ yang memberi.
 - **Alur rotasi** (`Uangku-BE/docs/encryption.md` §9). Selama rotasi berjalan, server menolak penulisan data
   family dengan 423.
   1. `POST /family/{id}/rotation` untuk memulai.
-  2. `rotate` untuk mendapat key kandidat.
+  2. `rotate` untuk mendapat key kandidat (atau buka kandidat simpanan untuk versi yang sama), lalu simpan kandidat itu.
   3. Untuk setiap record di `GET …/rotation/records`, panggil `rekey`.
   4. Unggah hasilnya per batch ke `POST …/rotation/records`.
   5. Kirim `POST …/rotation/commit` dengan `public_key`, `key_version`, dan `member_keys`.
