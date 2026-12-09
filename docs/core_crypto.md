@@ -162,11 +162,15 @@ yang memberi.
       Commit tanpa dia, lalu segera rotasi lagi ke versi + 1: dia mungkin masih memegang wrap kandidat itu.
     - Kalau anggota mengganti key-nya (`409` + `data.user_id`), bungkus ulang kandidat yang sama untuknya dengan
       `grant`. Jangan memanggil `rotate` lagi.
-  - **Tidak menerima versi yang lebih lama.** App menyimpan `key_version` tertinggi yang pernah ia buka per family,
-    dan menolak `my-key` dengan versi yang lebih rendah. Aturan ini sama dengan anti-rollback revisi di
-    `encryption.md` §4.3. Tanpa aturan ini, setelah rotasi yang mengeluarkan anggota, server yang dibobol bisa
-    menyajikan pasangan lama yang masih sah. Data baru lalu tersegel ke key yang masih dipegang anggota yang sudah
-    dikeluarkan.
+  - **Tidak menerima versi yang lebih lama.** Untuk setiap family, app menyimpan `key_version` **berlaku** tertinggi
+    yang pernah ia terima, lalu menolak `my-key` yang versinya lebih rendah. Versi dianggap berlaku kalau dibuka dari
+    `my-key`, atau kalau commit milik admin sendiri sudah diterima server. Aturan ini sama dengan anti-rollback revisi
+    di `encryption.md` §4.3.
+    - Membuka kandidat simpanan yang **belum** di-commit tidak menaikkan watermark ini.
+    - Contoh: versi berlaku 1 dan kandidat 2 sudah dibuka, tapi app ditutup sebelum commit. Saat dibuka lagi, app
+      harus tetap menerima `my-key` versi 1. Private key itu dibutuhkan `rekey` untuk menyelesaikan rotasi.
+    - Tanpa aturan ini, setelah rotasi yang mengeluarkan anggota, server yang dibobol bisa menyajikan pasangan lama
+      yang masih sah. Data baru lalu tersegel ke key yang masih dipegang anggota yang sudah dikeluarkan.
   - **Batasan yang diketahui:** perangkat yang belum pernah melihat versi yang lebih baru (perangkat baru, atau
     perangkat yang terus disajikan versi lama) tidak bisa membedakan versi lama yang sah dari versi terbaru. Di sana,
     server yang dibobol masih bisa membuat data baru tersegel ke key yang masih dipegang anggota yang sudah
