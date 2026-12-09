@@ -3,6 +3,7 @@ package com.oratakashi.uangku.core.libs.core_crypto.account
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.AsymmetricCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.EcdsaSigner
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.SigningKeyPairMaterial
+import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.isKeyPair
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.SealedData
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.SymmetricCipher
 import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
@@ -175,14 +176,7 @@ class DefaultAccountCrypto(
      * counts as a mismatch too.
      */
     private suspend fun assertKeyPair(publicKeyBase64: String, privateKeyPem: SecretBytes) {
-        val challenge = CryptographyRandom.nextBytes(CHALLENGE_SIZE_BYTES)
-        val matches = try {
-            val sealed = asymmetricCryptor.encrypt(publicKeyBase64, challenge)
-            asymmetricCryptor.decrypt(privateKeyPem, sealed).contentEquals(challenge)
-        } catch (_: CryptoException) {
-            false
-        }
-        if (!matches) throw CryptoException.KeyMismatch
+        if (!asymmetricCryptor.isKeyPair(publicKeyBase64, privateKeyPem)) throw CryptoException.KeyMismatch
     }
 
     /** Same proof for the signing pair: a signature over a random challenge must verify. */

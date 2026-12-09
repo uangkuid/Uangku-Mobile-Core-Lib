@@ -100,6 +100,102 @@ sig = ECDSA-P256(signPriv, "uangku-sig-v3" ‖ 0x00 ‖ lp(aad) ‖ lp(kid) ‖ 
 - `resetCredentials(…)` — kedua keypair baru, **data lama tak terbaca** (batasan E2EE jujur); fingerprint
   berubah, jadi pemegang pin lain akan melihat `Changed`.
 
+## Family key (`family/FamilyKeyring`)
+
+Kontrak: `Uangku-BE/docs/encryption.md` §9. Satu keypair RSA per family per `key_version`. Private key-nya
+dibungkus untuk tiap anggota sebagai envelope v3 dengan konteks
+`(family_member_keys, user id anggota, wrapped_private_key, id family, key_version)` dan ditandatangani admin
+yang memberi.
+
+- `create(familyId, session, userId)` → `NewFamilyKey(key, ownMemberKey)`: dipakai untuk `POST /family`
+  (`public_key` dan `wrapped_private_key`), dengan `key_version` 1.
+- `grant(key, session, userId, member, trust)` → `MemberKey`: dipakai untuk `member-key`. Key hanya dibungkus
+  kalau `MemberTrust` menerima key anggota itu; kalau tidak → `UntrustedKey`.
+  - Mobile memakai `PinnedMemberTrust(KeyPinStore)` (ada di Koin sebagai `MemberTrust`).
+  - Web memakai `SafetyNumberTrust`, yaitu safety number yang sudah dikonfirmasi app per user id.
+- `open(familyId, keyVersion, familyPublicKey, wrap, session, userId, granterSignKeys)` → `FamilyKey`: dipakai
+  untuk `my-key`.
+  - Tanda tangan pemberi diverifikasi dengan key dari pin pembaca. Kalau gagal → `SignatureInvalid`.
+  - Setelah itu dibuktikan bahwa `public_key` family adalah pasangan private key yang terbuka. Kalau bukan →
+    `KeyMismatch`. Karena itu data family selalu disegel ke `FamilyKey.publicKeyBase64`, tidak pernah ke key
+    yang dibaca ulang dari server.
+- `rotate(current, session, userId, members, trust)` → `RotatedFamilyKey`: dipakai untuk commit rotasi.
+  - Menghasilkan `key_version + 1`, dengan diri sendiri di urutan pertama, lalu tiap anggota.
+  - Trust semua anggota dicek **sebelum** RSA-4096 dibuat.
+  - `members` yang berisi user ganda atau diri sendiri → `IllegalArgumentException`.
+  - Key hasilnya masih berstatus **kandidat**. Data baru baru boleh disegel ke key itu setelah commit menerima
+    `key_version` yang sama persis.
+  - **Satu kandidat per `key_version`.** Setiap pasangan key yang wrap-nya sudah terkirim ditandatangani admin
+    untuk `key_version` itu. Kalau ada dua pasangan, server bisa memberikan pasangan yang tidak pernah di-commit
+    kepada anggota lain, dan tanda tangan maupun `KeyMismatch` sama-sama lolos. Karena itu, untuk satu versi `rotate`
+    hanya dipanggil **sekali**. Semua percobaan berikutnya untuk versi itu, termasuk setelah `409`, timeout, abort,
+    kedaluwarsa, atau app ditutup, memakai kandidat yang sama.
+  - **Simpan kandidat sebelum mengunggah apa pun.** `FamilyKey` hanya ada di memori. Tepat setelah `rotate`, sebelum
+    record pertama disegel ulang dan diunggah, app menyimpan kandidat di penyimpanan lokal yang persisten (mobile:
+    storage app; web: IndexedDB). Yang disimpan adalah `familyId`, `publicKeyBase64`, `keyVersion`, dan seluruh
+    `memberKeys` (`userId`, wrap, dan `recipientPublicKeyBase64` per anggota). Tidak ada yang rahasia, karena private
+    key kandidat hanya ada di dalam wrap.
+    - Untuk membuka kembali kandidat (setelah app dibuka ulang, login ulang, atau rotasi baru untuk versi yang sama),
+      pakai wrap milik admin sendiri (`memberKeys[0]`): `open(familyId, keyVersion, publicKey simpanan, wrap sendiri,
+      session, userId, listOf(session.signPublicKeyBase64))` (JS: `openFamilyKey`). Signing key diambil dari sesi
+      admin sendiri, bukan dari server. Tanda tangan dan `KeyMismatch` tetap diperiksa, jadi simpanan lokal yang
+      diubah orang lain tidak akan terbuka.
+    - Commit dicoba ulang dengan `public_key`, `key_version`, dan `member_keys` simpanan. Kalau rotasinya sudah
+      di-abort atau kedaluwarsa, mulai rotasi baru untuk versi yang sama, segel ulang semua record ke kandidat yang
+      sama, lalu commit dengan `member_keys` simpanan.
+    - Simpanan itu **tidak** dihapus saat abort atau kedaluwarsa. Simpanan hanya dihapus setelah versi itu
+      di-commit: oleh commit sendiri, atau karena `my-key` menunjukkan versi itu (atau yang lebih baru) sudah
+      tersimpan dengan key lain, yang kemudian dibuka.
+    - Kalau app sudah mengunggah record tapi kandidatnya tidak ada di simpanan (mis. storage hilang), jangan
+      commit. Panggil `DELETE …/rotation` supaya semua staging dibuang, lalu mulai dari awal. Commit di atas staging
+      yang disegel ke kandidat lain akan menyegel sebagian data ke key yang tidak dipegang siapa pun.
+  - **Mengeluarkan anggota: revoke dulu, baru rotasi** (urutan `encryption.md` §9). Revoke (dan leave) tidak
+    ditolak selama rotasi: server membatalkan rotasi yang sedang berjalan dalam transaksi yang sama, jadi commit
+    berikutnya dari rotasi itu mendapat `404`. Kandidat simpanan tetap dipakai sesuai aturan di bawah.
+    - Belum ada kandidat yang wrap-nya pernah diunggah: revoke, lalu `rotate` ke versi berikutnya tanpa anggota itu.
+    - Sudah ada kandidat simpanan untuk versi N: revoke, lalu commit kandidat N itu (rotasi baru untuk N, segel ulang,
+      commit) dengan `member_keys` simpanan **tanpa** anggota yang dikeluarkan, lalu segera `rotate` ke N + 1 tanpa
+      mereka. N + 1 menyegel ulang semua data. Jangan membuat kandidat baru untuk N: wrap kandidat N untuk anggota
+      itu sudah ditandatangani dan pernah dikirim, jadi server yang dibobol bisa memberikannya. Anggap data yang
+      ditulis di bawah N sampai N + 1 di-commit bisa dibaca anggota yang dikeluarkan.
+    - Kalau seorang anggota keluar sendiri di antara dua rotasi, server menolak `member_keys` yang masih memuatnya.
+      Commit tanpa dia, lalu segera rotasi lagi ke versi + 1: dia mungkin masih memegang wrap kandidat itu.
+    - Kalau anggota mengganti key-nya (`409` + `data.user_id`), bungkus ulang kandidat yang sama untuknya dengan
+      `grant`. Jangan memanggil `rotate` lagi.
+  - **Tidak menerima versi yang lebih lama.** Untuk setiap family, app menyimpan `key_version` **berlaku** tertinggi
+    yang pernah ia terima, lalu menolak `my-key` yang versinya lebih rendah. Versi dianggap berlaku kalau dibuka dari
+    `my-key`, atau kalau commit milik admin sendiri sudah diterima server. Aturan ini sama dengan anti-rollback revisi
+    di `encryption.md` §4.3.
+    - Membuka kandidat simpanan yang **belum** di-commit tidak menaikkan watermark ini.
+    - Contoh: versi berlaku 1 dan kandidat 2 sudah dibuka, tapi app ditutup sebelum commit. Saat dibuka lagi, app
+      harus tetap menerima `my-key` versi 1. Private key itu dibutuhkan `rekey` untuk menyelesaikan rotasi.
+    - Tanpa aturan ini, setelah rotasi yang mengeluarkan anggota, server yang dibobol bisa menyajikan pasangan lama
+      yang masih sah. Data baru lalu tersegel ke key yang masih dipegang anggota yang sudah dikeluarkan.
+  - **Batasan yang diketahui:** perangkat yang belum pernah melihat versi yang lebih baru (perangkat baru, atau
+    perangkat yang terus disajikan versi lama) tidak bisa membedakan versi lama yang sah dari versi terbaru. Di sana,
+    server yang dibobol masih bisa membuat data baru tersegel ke key yang masih dipegang anggota yang sudah
+    dikeluarkan. Lib belum menegakkan aturan-aturan di atas sendiri, karena status rotasi dan versi tertinggi disimpan
+    app. Menutup celah ini sepenuhnya butuh bukti tepercaya tentang key yang berlaku, misalnya log transparansi atau
+    perbandingan fingerprint family key antar anggota, dan itu pekerjaan terpisah.
+- `rekey(from, to, envelope, context, writerSignKeys, newContext, session, userId)` → envelope baru: memindahkan satu
+  record data family ke key kandidat. Isinya `reseal` dengan private key `from`, disegel ke `to.publicKeyBase64`
+  untuk revisi berikutnya, dan ditandatangani admin yang merotasi.
+  - Syarat: `to` harus versi berikutnya dari family yang sama. Kalau tidak → `IllegalArgumentException`.
+  - Penulis yang tidak terverifikasi → `SignatureInvalid`, tanpa tanda tangan baru.
+- **Alur rotasi** (`Uangku-BE/docs/encryption.md` §9). Selama rotasi berjalan, server menolak penulisan data
+  family dengan 423.
+  1. `POST /family/{id}/rotation` untuk memulai.
+  2. `rotate` untuk mendapat key kandidat (atau buka kandidat simpanan untuk versi yang sama), lalu simpan kandidat itu.
+  3. Untuk setiap record di `GET …/rotation/records`, panggil `rekey`.
+  4. Unggah hasilnya per batch ke `POST …/rotation/records`.
+  5. Kirim `POST …/rotation/commit` dengan `public_key`, `key_version`, dan `member_keys`.
+  - Satu record saja yang gagal diverifikasi menghentikan rotasi (`DELETE …/rotation`) sampai record itu disegel
+    ulang (§7.3). Setelah commit, semua data family yang masih hidup sudah tersegel ke key baru, jadi key lama tidak
+    diperlukan lagi.
+- Data family (nama family, wallet family dan transaksinya) memakai `HybridEnvelopeCryptor`: segel ke
+  `FamilyKey.publicKeyBase64` dan buka dengan `FamilyKey.privateKeyPem`. `FamilyKey.destroy()` dipanggil saat
+  logout atau keluar dari family.
+
 ## DI
 
 ```kotlin
@@ -214,8 +310,23 @@ try {
   key orang lain. Web tidak punya pin store aman; app menyimpan hasil verifikasinya sendiri.
 - Envelope: `sealEnvelope(session, userId, recipientPublicKey, context, plaintext)`,
   `openEnvelope(session, json, context, signerPublicKey)`, `envelopeSigner(json)` → `kid`.
+- Family (§ Family key di atas). Handle `FamilyKey` (`familyId`, `keyVersion`, `publicKeyBase64` yang sudah
+  terverifikasi, `destroy()`):
+  - `createFamilyKey(session, userId, familyId)` → `{ publicKeyBase64, keyVersion, wrappedPrivateKey, familyKey }`,
+    dipakai untuk `POST /family`. Nama family disegel lewat `sealEnvelope(session, userId, familyKey.publicKeyBase64, …)`.
+  - `openFamilyKey(session, userId, familyId, keyVersion, familyPublicKey, wrappedPrivateKey, granterSignKeys[])`
+    → `FamilyKey`, untuk `my-key`. Bisa reject `SIGNATURE_INVALID` atau `KEY_MISMATCH`.
+  - `grantFamilyKey(session, userId, familyKey, new FamilyMemberInput(userId, publicKey, signPublicKey,
+    verifiedSafetyNumber))` → `{ userId, wrappedPrivateKey, recipientPublicKeyBase64 }`, untuk `member-key`.
+    Safety number yang tidak ada atau tidak cocok → `UNTRUSTED_KEY`.
+  - `rotateFamilyKey(session, userId, current, members[])` → `{ publicKeyBase64, keyVersion, memberKeys[], familyKey }`,
+    untuk commit rotasi. `members` adalah anggota lain, tanpa diri sendiri.
+  - `rekeyFamilyEnvelope(session, userId, from, to, json, context, writerSignKeys[], newContext)` memindahkan satu
+    record ke key kandidat saat rotasi.
+  - `openFamilyEnvelope(familyKey, json, context, signerPublicKey)` dan
+    `resealFamilyEnvelope(session, userId, familyKey, json, context, retainedKeys[], newContext)` untuk data family.
 - Facade membangun graf sendiri (tanpa Koin): `DefaultAccountCrypto(...)` + `HybridEnvelopeCryptor(rsa, aes)`
-  (signer default `EcdsaSigner()`).
+  (signer default `EcdsaSigner()`) + `FamilyKeyring(rsa, envelope)`.
 
 **Batasan zeroization (jujur).** `destroy()` menolkan `ByteArray` Kotlin (unlockKey, PEM private key).
 Yang **tidak** bisa dijamin terhapus: string password & Secret Key (immutable, dikelola GC — baik milik

@@ -326,4 +326,90 @@ class UangkuCryptoTest {
             rejectionOf(crypto.resealEnvelope(me, userId, envelope, amount(2), arrayOf(oldWriter.signPublicKeyBase64), me.publicKeyBase64, amount(1))).code,
         )
     }
+
+    @Test
+    fun family_key_is_created_granted_to_a_verified_member_opened_and_rotated() = runTest(timeout = timeout) {
+        val familyId = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+        val memberId = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"
+        val owner = crypto.prepareRegistration("owner", null, iterations).await().session
+        val member = crypto.prepareRegistration("member", null, iterations).await().session
+
+        val created = crypto.createFamilyKey(owner, userId, familyId).await()
+        assertEquals(1, created.keyVersion)
+        assertEquals(created.publicKeyBase64, created.familyKey.publicKeyBase64)
+        assertEquals(userId, crypto.envelopeSigner(created.wrappedPrivateKey).await())
+        val reopened = crypto.openFamilyKey(
+            owner, userId, familyId, 1, created.publicKeyBase64, created.wrappedPrivateKey, arrayOf(owner.signPublicKeyBase64),
+        ).await()
+        assertEquals(familyId, reopened.familyId)
+
+        val number = crypto.keyFingerprint(member.publicKeyBase64, member.signPublicKeyBase64).await().safetyNumber
+        val verified = FamilyMemberInput(memberId, member.publicKeyBase64, member.signPublicKeyBase64, number)
+        val granted = crypto.grantFamilyKey(owner, userId, created.familyKey, verified).await()
+        assertEquals(memberId, granted.userId)
+        assertEquals(member.publicKeyBase64, granted.recipientPublicKeyBase64)
+        val memberKey = crypto.openFamilyKey(
+            member, memberId, familyId, 1, created.publicKeyBase64, granted.wrappedPrivateKey, arrayOf(owner.signPublicKeyBase64),
+        ).await()
+
+        // Family data: sealed to the family key by one member, opened by another.
+        val name = EnvelopeContextInput("families", familyId, "name", familyId, 1)
+        val sealedName = crypto.sealEnvelope(owner, userId, created.familyKey.publicKeyBase64, name, "Keluarga").await()
+        assertEquals("Keluarga", crypto.openFamilyEnvelope(memberKey, sealedName, name, owner.signPublicKeyBase64).await())
+        val next = EnvelopeContextInput("families", familyId, "name", familyId, 2)
+        val resealed = crypto.resealFamilyEnvelope(
+            member, memberId, memberKey, sealedName, name, arrayOf(owner.signPublicKeyBase64), next,
+        ).await()
+        assertEquals("Keluarga", crypto.openFamilyEnvelope(created.familyKey, resealed, next, member.signPublicKeyBase64).await())
+
+        // Not verified, or a key the server swapped in: nothing is wrapped.
+        val unverified = FamilyMemberInput(memberId, member.publicKeyBase64, member.signPublicKeyBase64, null)
+        assertEquals("UNTRUSTED_KEY", rejectionOf(crypto.grantFamilyKey(owner, userId, created.familyKey, unverified)).code)
+        val swapped = FamilyMemberInput(memberId, owner.publicKeyBase64, owner.signPublicKeyBase64, number)
+        assertEquals("UNTRUSTED_KEY", rejectionOf(crypto.grantFamilyKey(owner, userId, created.familyKey, swapped)).code)
+        // A family public key that is not the family's.
+        assertEquals(
+            "KEY_MISMATCH",
+            rejectionOf(
+                crypto.openFamilyKey(
+                    member, memberId, familyId, 1, member.publicKeyBase64, granted.wrappedPrivateKey, arrayOf(owner.signPublicKeyBase64),
+                ),
+            ).code,
+        )
+
+        val self = FamilyMemberInput(userId, owner.publicKeyBase64, owner.signPublicKeyBase64, number)
+        assertEquals("INVALID_ARGUMENT", rejectionOf(crypto.rotateFamilyKey(owner, userId, created.familyKey, arrayOf(self))).code)
+        val rotated = crypto.rotateFamilyKey(owner, userId, created.familyKey, arrayOf(verified)).await()
+        assertEquals(2, rotated.keyVersion)
+        assertEquals(listOf(userId, memberId), rotated.memberKeys.map { it.userId })
+        crypto.openFamilyKey(
+            member, memberId, familyId, 2, rotated.publicKeyBase64, rotated.memberKeys[1].wrappedPrivateKey,
+            arrayOf(owner.signPublicKeyBase64),
+        ).await()
+
+        // The rotation moves the family name to the new key at the next revision.
+        val moved = crypto.rekeyFamilyEnvelope(
+            owner, userId, created.familyKey, rotated.familyKey, sealedName, name, arrayOf(owner.signPublicKeyBase64), next,
+        ).await()
+        assertEquals("Keluarga", crypto.openFamilyEnvelope(rotated.familyKey, moved, next, owner.signPublicKeyBase64).await())
+        assertEquals(
+            "SIGNATURE_INVALID",
+            rejectionOf(
+                crypto.rekeyFamilyEnvelope(
+                    owner, userId, created.familyKey, rotated.familyKey, sealedName, name, arrayOf(member.signPublicKeyBase64), next,
+                ),
+            ).code,
+        )
+        assertEquals(
+            "INVALID_ARGUMENT",
+            rejectionOf(
+                crypto.rekeyFamilyEnvelope(
+                    owner, userId, rotated.familyKey, created.familyKey, sealedName, name, arrayOf(owner.signPublicKeyBase64), next,
+                ),
+            ).code,
+        )
+
+        memberKey.destroy()
+        assertEquals("SESSION_DESTROYED", rejectionOf(crypto.openFamilyEnvelope(memberKey, sealedName, name, owner.signPublicKeyBase64)).code)
+    }
 }

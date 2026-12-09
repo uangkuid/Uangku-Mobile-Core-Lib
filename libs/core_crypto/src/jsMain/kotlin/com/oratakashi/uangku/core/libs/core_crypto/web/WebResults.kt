@@ -130,3 +130,72 @@ class EnvelopeContextInput(
     /** The row's revision this value was sealed for; a lower one than already seen is a rollback. */
     val revision: Int,
 )
+
+/**
+ * Input: another member's keys as the server offers them (`pending-keys`, `GET /user/{id}/keys`),
+ * with the safety number the user compared with that member and confirmed earlier
+ * ([UangkuCrypto.keyFingerprint]). The keys must still give that number, otherwise the family key is
+ * not wrapped for them (`UNTRUSTED_KEY`). Keep the confirmed numbers per user id yourself: the web has
+ * no secure pin storage.
+ */
+@JsExport
+class FamilyMemberInput(
+    /** The member's user id (`user_id`). */
+    val userId: String,
+    /** `public_key`: base64 of the PEM SPKI. */
+    val publicKeyBase64: String,
+    /** `sign_public_key`: base64 of the SPKI DER. */
+    val signPublicKeyBase64: String,
+    /** The safety number confirmed with this member, or null if never compared (rejects with `UNTRUSTED_KEY`). */
+    val verifiedSafetyNumber: String?,
+)
+
+/** One member's wrap of the family key: an item of `member_keys`, or the body of `member-key`. */
+@JsExport
+class MemberKeyResult internal constructor(
+    /** Send as `user_id`. */
+    val userId: String,
+    /** Send as `wrapped_private_key`: the envelope v3 JSON. */
+    val wrappedPrivateKey: String,
+    /** Send as `recipient_public_key`: the member key it was wrapped to. */
+    val recipientPublicKeyBase64: String,
+)
+
+/** Output of [UangkuCrypto.createFamilyKey] — maps onto `POST /family`. */
+@JsExport
+class NewFamilyKeyResult internal constructor(
+    /** Send as `public_key`. */
+    val publicKeyBase64: String,
+    /** Always 1 for a new family. */
+    val keyVersion: Int,
+    /** Send as `wrapped_private_key`: the creator's own wrap (envelope v3 JSON). */
+    val wrappedPrivateKey: String,
+    /** The open family key; seal the family `name` to `familyKey.publicKeyBase64`. */
+    val familyKey: FamilyKey,
+)
+
+/** Output of [UangkuCrypto.rotateFamilyKey] — maps onto `POST /family/{id}/rotation/commit`. */
+@JsExport
+class RotatedFamilyKeyResult internal constructor(
+    /** Send as `public_key`. */
+    val publicKeyBase64: String,
+    /** Send as `key_version`: the previous one + 1. */
+    val keyVersion: Int,
+    /** Send as `member_keys`: the rotating admin first, then every member given. */
+    val memberKeys: Array<MemberKeyResult>,
+    /**
+     * The candidate family key. Re-seal every record of the rotation's manifest to it
+     * ([UangkuCrypto.rekeyFamilyEnvelope]) before the commit, and use it for new data only after the
+     * commit accepted this exact `key_version`. One candidate per `key_version`: call `rotateFamilyKey` once
+     * for a version and reuse this result for every later attempt at it, after a `409`, an abort, an expiry
+     * or a reload (each pair you send is signed for this `key_version`).
+     *
+     * Right after `rotateFamilyKey`, before uploading anything, persist the family id, [publicKeyBase64],
+     * [keyVersion] and [memberKeys] (e.g. IndexedDB; none of it is secret). Reopen the candidate from your
+     * own wrap (`memberKeys[0]`) with [UangkuCrypto.openFamilyKey], your own `signPublicKeyBase64` as the
+     * granter key. Keep it through aborts and expiries until this version has committed. If it is lost after an
+     * upload, abort the rotation instead of committing. To remove a member, revoke first, then commit this
+     * candidate without their wrap and rotate again to the next version right away.
+     */
+    val familyKey: FamilyKey,
+)
