@@ -245,3 +245,10 @@ class FamilySecretInput(
     val secretKekSignerKeysBase64: Array<String>,
     val secretKey: String?,
 )
+
+/** Output of [UangkuCrypto.openFamilyInvitePreview]: the names the inviting client sealed. */
+@JsExport
+class FamilyInvitePreviewResult internal constructor(
+    val familyName: String,
+    val inviterName: String,
+)

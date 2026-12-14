@@ -14,6 +14,7 @@ import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.EnvelopeContext
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCodec
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCryptor
+import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyInvites
 import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyKeyring
 import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyMember
 import com.oratakashi.uangku.core.libs.core_crypto.family.FamilySecret
@@ -67,6 +68,7 @@ class UangkuCrypto {
     private val hybridEnvelope = HybridEnvelopeCryptor(asymmetricCryptor, symmetricCipher)
     private val cacheKeyring = LocalCacheKeyring(symmetricCipher)
     private val familyKeyring = FamilyKeyring(asymmetricCryptor, hybridEnvelope)
+    private val familyInvites = FamilyInvites(symmetricCipher)
 
     /**
      * The contract's default PBKDF2 iteration count for new registrations (600 000). An instance
@@ -527,6 +529,56 @@ class UangkuCrypto {
         )
         HybridEnvelopeCodec.encode(envelope)
     }
+
+    /**
+     * A time-based family invitation (`docs/encryption.md` §9.3). Send `POST /family/{id}/invite` with
+     * `{ id, totp_seed: totpSeedBase64, unseal_key: unsealKeyBase64, sealed_preview: sealedPreview }`, then show
+     * [familyInviteQrFrame] as a QR and [familyInviteCode] as text, rebuilt every 30 seconds. [familySecretKey]
+     * (`UANGKU-…`) is sealed into the QR for the member who joins; pass null for a family without one.
+     */
+    fun createFamilyInvite(familyName: String, inviterName: String, familySecretKey: String?): Promise<FamilyInvite> =
+        launch {
+            FamilyInvite(familyInvites.create(familyName, inviterName, familySecretKey?.let(UangkuSecretKey::parse)))
+        }
+
+    /** The 8-character code at [epochSeconds] (Unix seconds, e.g. `Date.now() / 1000`). */
+    fun familyInviteCode(invite: FamilyInvite, epochSeconds: Double): Promise<String> = launch {
+        ensureAlive(invite.isDestroyed)
+        familyInvites.code(invite.core, epochSeconds.toLong())
+    }
+
+    /** The QR payload at [epochSeconds] (JSON text): id, current code, preview key and the sealed Secret Key. */
+    fun familyInviteQrFrame(invite: FamilyInvite, epochSeconds: Double): Promise<String> = launch {
+        ensureAlive(invite.isDestroyed)
+        familyInvites.qrFrame(invite.core, epochSeconds.toLong())
+    }
+
+    /**
+     * Reads a scanned invitation QR. Join with `{ invitation_id: qr.id, code: qr.code }`. Rejects with
+     * `INVALID_CIPHERTEXT_FORMAT` if it is not an invitation frame.
+     */
+    fun parseFamilyInviteQr(frame: String): Promise<FamilyInviteQr> = launch {
+        FamilyInviteQr(familyInvites.parseQrFrame(frame))
+    }
+
+    /** Opens `sealed_preview` from `GET /family/invite/{id}/preview` with the scanned [qr]. */
+    fun openFamilyInvitePreview(qr: FamilyInviteQr, sealedPreview: String): Promise<FamilyInvitePreviewResult> = launch {
+        ensureAlive(qr.isDestroyed)
+        val preview = familyInvites.openPreview(qr.core, sealedPreview)
+        FamilyInvitePreviewResult(preview.familyName, preview.inviterName)
+    }
+
+    /**
+     * After the join, opens the Family Secret Key in [qr] with the `unseal_key` the join returned; then
+     * [selfGrantFamilyKey]. Rejects with `INVALID_ARGUMENT` if the QR carries none (type it instead).
+     */
+    fun openFamilyInviteSecret(qr: FamilyInviteQr, unsealKeyBase64: String): Promise<String> = launch {
+        ensureAlive(qr.isDestroyed)
+        familyInvites.openSecret(qr.core, unsealKeyBase64).formatted
+    }
+
+    /** A typed join code as the server compares it (spaces/dashes dropped, I/L → 1, O → 0), or null if it cannot be one. */
+    fun normalizeFamilyInviteCode(input: String): String? = FamilyInvites.normalizeCode(input)
 
     private fun FamilyMemberInput.toCore() = FamilyMember(userId, publicKeyBase64, signPublicKeyBase64)
 

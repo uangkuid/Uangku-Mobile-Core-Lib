@@ -473,4 +473,29 @@ class UangkuCryptoTest {
             rejectionOf(crypto.rotateFamilyKeyWithSecret(owner, userId, created.familyKey, emptyArray(), both)).code,
         )
     }
+
+    @Test
+    fun family_invite_qr_carries_the_code_preview_and_secret() = runTest(timeout = timeout) {
+        val secretKey = crypto.generateSecretKey().await()
+        val invite = crypto.createFamilyInvite("Keluarga", "Ayah", secretKey).await()
+        val now = 1_765_000_020.0 // the start of a 30-second step
+        val code = crypto.familyInviteCode(invite, now).await()
+        assertEquals(code, crypto.familyInviteCode(invite, now + 29.9).await())
+
+        val qr = crypto.parseFamilyInviteQr(crypto.familyInviteQrFrame(invite, now).await()).await()
+        assertEquals(invite.id, qr.id)
+        assertEquals(code, qr.code)
+        assertTrue(qr.hasSecretKey)
+        val preview = crypto.openFamilyInvitePreview(qr, invite.sealedPreview).await()
+        assertEquals("Keluarga", preview.familyName)
+        assertEquals("Ayah", preview.inviterName)
+        assertEquals(secretKey, crypto.openFamilyInviteSecret(qr, invite.unsealKeyBase64).await())
+
+        assertEquals("1100ABCD", crypto.normalizeFamilyInviteCode(" il-o0 abcd "))
+        assertEquals(null, crypto.normalizeFamilyInviteCode("ABCDEFGU"))
+        assertEquals("INVALID_CIPHERTEXT_FORMAT", rejectionOf(crypto.parseFamilyInviteQr("{}")).code)
+
+        invite.destroy()
+        assertEquals("SESSION_DESTROYED", rejectionOf(crypto.familyInviteCode(invite, now)).code)
+    }
 }

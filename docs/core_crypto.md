@@ -215,6 +215,20 @@ yang memberi.
   - Saat ini BE belum mengembalikan `secret_kek` di respons mana pun, jadi admin yang merotasi memakai
     `deriveSecret` dari Secret Key yang diketik sampai ada endpoint-nya.
   - Web: `sealFamilySecret`, `selfGrantFamilyKey`, `rotateFamilyKeyWithSecret(…, FamilySecretInput)`.
+- **Undangan berbasis waktu** (`family/FamilyInvites`, `encryption.md` §9.3), identik dengan PHP `InviteTotp`.
+  - `create(familyName, inviterName, familySecretKey?)` → `FamilyInvitation`: id UUID v4, `invite_secret` dan `K_q`
+    acak; `totp_seed` / `K_p` = HKDF (`uangku-invite-totp-v1` / `uangku-invite-preview-v1`, salt kosong);
+    `sealed_preview` = SealedData(`K_p`, `{"family","inviter"}`, AAD `uangku-invite-v1|preview|<id>`);
+    `sealed_secret` = SealedData(`K_q`, Secret Key, AAD `uangku-invite-v1|secret|<id>`). `POST /family/{id}/invite`
+    mengirim `id`, `totpSeedBase64`, `unsealKeyBase64`, `sealedPreview`.
+  - `code(invitation, epochSeconds)`: 8 karakter Crockford dari HMAC-SHA256(seed, step 8 byte BE), offset
+    `last & 0x0f`, step 30 detik. `normalizeCode` (I/L → 1, O → 0, buang spasi dan `-`).
+  - `qrFrame(invitation, epochSeconds)` → JSON `{"type":"uangku-invite-v1","id","code","preview_key","sealed_secret"}`
+    (`sealed_secret` tidak ada kalau family tanpa Secret Key). Seed dan `K_q` tidak pernah masuk QR.
+  - Penjoin: `parseQrFrame` → `openPreview(qr, sealed_preview)` → join `{invitation_id, code}` →
+    `openSecret(qr, unseal_key)` → `UangkuSecretKey` → `deriveSecret` + `selfGrant`.
+  - Web: `createFamilyInvite`, `familyInviteCode`, `familyInviteQrFrame`, `parseFamilyInviteQr`,
+    `openFamilyInvitePreview`, `openFamilyInviteSecret`, `normalizeFamilyInviteCode`.
 - Data family (nama family, wallet family dan transaksinya) memakai `HybridEnvelopeCryptor`: segel ke
   `FamilyKey.publicKeyBase64` dan buka dengan `FamilyKey.privateKeyPem`. `FamilyKey.destroy()` dipanggil saat
   logout atau keluar dari family.
