@@ -78,5 +78,19 @@ class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
  * To remove a member, revoke first, then rotate. With a saved candidate for this version, commit it
  * without the removed member's wrap and rotate again to the next version right away: their wrap of this
  * candidate was already sent. See `docs/core_crypto.md`.
+ *
+ * [secretWrap] is set when the rotation carried a Family Secret Key: send it as the commit's
+ * `secret_wrapped_private_key` and `secret_kek` (persist it with the candidate; it is not secret either).
  */
-class RotatedFamilyKey(val key: FamilyKey, val memberKeys: List<MemberKey>)
+class RotatedFamilyKey(
+    val key: FamilyKey,
+    val memberKeys: List<MemberKey>,
+    val secretWrap: FamilySecretWrap? = null,
+)
+
+/**
+ * The family key a member opened with the Family Secret Key ([FamilyKeyring.selfGrant]) and their own wrap
+ * of it: send [ownMemberKey] as `POST /family/{id}/my-key` (`wrapped_private_key`, `recipient_public_key`,
+ * with `key_version` = `key.keyVersion`).
+ */
+class SelfGrantedFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)

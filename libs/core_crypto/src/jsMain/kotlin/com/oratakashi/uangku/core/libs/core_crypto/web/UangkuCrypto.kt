@@ -16,6 +16,8 @@ import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCodec
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyKeyring
 import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyMember
+import com.oratakashi.uangku.core.libs.core_crypto.family.FamilySecret
+import com.oratakashi.uangku.core.libs.core_crypto.family.FamilySecretWrap
 import com.oratakashi.uangku.core.libs.core_crypto.family.MemberKey
 import com.oratakashi.uangku.core.libs.core_crypto.family.SafetyNumberTrust
 import com.oratakashi.uangku.core.libs.core_crypto.identity.KeyFingerprint
@@ -348,8 +350,113 @@ class UangkuCrypto {
             keyVersion = rotated.key.keyVersion.toInt(),
             memberKeys = rotated.memberKeys.map { it.toResult() }.toTypedArray(),
             familyKey = FamilyKey(rotated.key),
+            secretWrap = null,
         )
     }
+
+    /**
+     * [rotateFamilyKey] for a family with a Family Secret Key (`docs/encryption.md` §9.2): also seals the new
+     * key under the same Secret Key ([RotatedFamilyKeyResult.secretWrap], the commit's
+     * `secret_wrapped_private_key` and `secret_kek`). The secret must open [FamilySecretInput.currentSecretWrappedPrivateKey]
+     * to [current]'s own key: `INTEGRITY_CHECK_FAILURE` for another Secret Key or generation, `KEY_MISMATCH` for
+     * a wrap of another key.
+     */
+    fun rotateFamilyKeyWithSecret(
+        session: UnlockedSession,
+        userId: String,
+        current: FamilyKey,
+        members: Array<FamilyMemberInput>,
+        secret: FamilySecretInput,
+    ): Promise<RotatedFamilyKeyResult> = launch {
+        ensureAlive(session.isDestroyed || current.isDestroyed)
+        val familySecret = secret.open(current)
+        try {
+            val rotated = familyKeyring.rotate(
+                current.core, session.core, userId, members.map { it.toCore() }, trustOf(members),
+                familySecret, secret.currentSecretWrappedPrivateKey,
+            )
+            RotatedFamilyKeyResult(
+                publicKeyBase64 = rotated.key.publicKeyBase64,
+                keyVersion = rotated.key.keyVersion.toInt(),
+                memberKeys = rotated.memberKeys.map { it.toResult() }.toTypedArray(),
+                familyKey = FamilyKey(rotated.key),
+                secretWrap = rotated.secretWrap?.toResult(),
+            )
+        } finally {
+            familySecret.destroy()
+        }
+    }
+
+    /**
+     * Seals [familyKey] under the Family Secret Key [secretKey] (`UANGKU-…`, from [generateSecretKey]) at
+     * [secretGeneration], with its KEK sealed to [familyKey] and signed by this [session] as [userId]: the
+     * `secret_wrapped_private_key` and `secret_kek` of `POST /family` (generation 1, the key from
+     * [createFamilyKey]) and `PUT /family/{id}/secret` (a new Secret Key, generation stored + 1).
+     */
+    fun sealFamilySecret(
+        session: UnlockedSession,
+        userId: String,
+        familyKey: FamilyKey,
+        secretKey: String,
+        secretGeneration: Int,
+    ): Promise<FamilySecretWrapResult> = launch {
+        ensureAlive(session.isDestroyed || familyKey.isDestroyed)
+        val secret = familyKeyring.deriveSecret(familyKey.familyId, UangkuSecretKey.parse(secretKey), secretGeneration.toLong())
+        try {
+            familyKeyring.sealSecret(familyKey.core, secret, session.core, userId).toResult()
+        } finally {
+            secret.destroy()
+        }
+    }
+
+    /**
+     * A member opens the family key with the Family Secret Key [secretKey] (from the invitation QR or typed)
+     * and the response of `GET /family/{id}/secret-wrap` ([familyPublicKeyBase64], [keyVersion],
+     * [secretGeneration], [secretWrappedPrivateKey]), then wraps it for themself: send
+     * [SelfGrantedFamilyKeyResult.ownMemberKey] as `POST /family/{id}/my-key`. Later devices open it with
+     * [openFamilyKey] and `session.signPublicKeyBase64` as the granter key.
+     *
+     * Rejects with `INTEGRITY_CHECK_FAILURE` for a wrong Secret Key (or a wrap of another family, version or
+     * generation) and `KEY_MISMATCH` if [familyPublicKeyBase64] is not the key that opened.
+     */
+    fun selfGrantFamilyKey(
+        session: UnlockedSession,
+        userId: String,
+        familyId: String,
+        keyVersion: Int,
+        secretGeneration: Int,
+        familyPublicKeyBase64: String,
+        secretWrappedPrivateKey: String,
+        secretKey: String,
+    ): Promise<SelfGrantedFamilyKeyResult> = launch {
+        ensureAlive(session.isDestroyed)
+        val secret = familyKeyring.deriveSecret(familyId, UangkuSecretKey.parse(secretKey), secretGeneration.toLong())
+        try {
+            val granted = familyKeyring.selfGrant(
+                familyId, keyVersion.toLong(), familyPublicKeyBase64, secretWrappedPrivateKey, secret, session.core, userId,
+            )
+            SelfGrantedFamilyKeyResult(FamilyKey(granted.key), granted.ownMemberKey.toResult())
+        } finally {
+            secret.destroy()
+        }
+    }
+
+    private suspend fun FamilySecretInput.open(current: FamilyKey): FamilySecret {
+        val generation = secretGeneration.toLong()
+        val kek = secretKek
+        val key = secretKey
+        return when {
+            kek != null && key == null -> familyKeyring.openSecret(
+                current.core, HybridEnvelopeCodec.decode(kek), generation, secretKekSignerKeysBase64.toList(),
+            )
+            key != null && kek == null -> familyKeyring.deriveSecret(current.familyId, UangkuSecretKey.parse(key), generation)
+            else -> throw IllegalArgumentException("Give either secretKek or secretKey")
+        }
+    }
+
+    private fun FamilySecretWrap.toResult() = FamilySecretWrapResult(
+        keyVersion.toInt(), secretGeneration.toInt(), secretWrappedPrivateKey, HybridEnvelopeCodec.encode(secretKek),
+    )
 
     /**
      * [openEnvelope] for family data (family name, family wallets and their transactions): decrypts

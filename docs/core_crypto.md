@@ -192,6 +192,29 @@ yang memberi.
   - Satu record saja yang gagal diverifikasi menghentikan rotasi (`DELETE …/rotation`) sampai record itu disegel
     ulang (§7.3). Setelah commit, semua data family yang masih hidup sudah tersegel ke key baru, jadi key lama tidak
     diperlukan lagi.
+- **Family Secret Key** (`encryption.md` §9.2). Rahasia bersama berformat sama dengan Secret Key akun
+  (`UangkuSecretKey.generate()`), ditampilkan di Family Kit. Anggota yang memegangnya membuka family key tanpa admin.
+  - `deriveSecret(familyId, secretKey, secretGeneration)` → `FamilySecret`: KEK =
+    `HKDF-SHA256(ikm = secretKey.formatted, salt = 16 byte id family, info = "uangku-family-secret-v1")`.
+  - `sealSecret(key, secret, session, userId)` → `FamilySecretWrap`: `secret_wrapped_private_key` =
+    `0x02‖iv‖AES-GCM(KEK, PKCS#8 DER)‖tag` dengan AAD `uangku-fsk-v1|<family>|<key_version>|<secret_generation>`,
+    plus `secret_kek` = KEK sebagai envelope v3 ke family key, konteks
+    `(family_keys, id family, secret_kek, id family, key_version)`. Dipakai untuk `POST /family` (generasi 1) dan
+    `PUT /family/{id}/secret` (Secret Key baru, generasi tersimpan + 1).
+  - `selfGrant(familyId, keyVersion, publicKey, secretWrap, secret, session, userId)` → `SelfGrantedFamilyKey`:
+    membuka wrap dari `GET secret-wrap`, membuktikan `public_key` (`KeyMismatch`), lalu membungkusnya untuk diri
+    sendiri (`POST my-key`). Secret Key, generasi, versi, atau family yang salah → `IntegrityCheckFailure`.
+  - `openSecret(key, secretKek, secretGeneration, signerKeys)` → `FamilySecret` dari `secret_kek`, untuk admin
+    yang merotasi tanpa mengetik Secret Key. `rotate(…, secret, currentSecretWrappedPrivateKey)` lalu mengisi
+    `RotatedFamilyKey.secretWrap` untuk versi baru (generasi tetap).
+  - `rotate` memeriksa dulu bahwa `secret` membuka wrap yang sekarang ke private key `current` sendiri. Alasannya:
+    konteks `secret_kek` tidak memuat generasi, jadi setelah Ganti Secret Key ada dua `secret_kek` sah untuk konteks
+    yang sama. Tanpa cek ini, server yang dibobol bisa menyajikan KEK lama supaya key baru tersegel ke Secret Key lama
+    yang masih dipegang anggota yang dicabut. App menyimpan `secret_generation` tertinggi yang pernah ia lihat per
+    family dan menolak yang lebih rendah (sama seperti watermark `key_version`).
+  - Saat ini BE belum mengembalikan `secret_kek` di respons mana pun, jadi admin yang merotasi memakai
+    `deriveSecret` dari Secret Key yang diketik sampai ada endpoint-nya.
+  - Web: `sealFamilySecret`, `selfGrantFamilyKey`, `rotateFamilyKeyWithSecret(…, FamilySecretInput)`.
 - Data family (nama family, wallet family dan transaksinya) memakai `HybridEnvelopeCryptor`: segel ke
   `FamilyKey.publicKeyBase64` dan buka dengan `FamilyKey.privateKeyPem`. `FamilyKey.destroy()` dipanggil saat
   logout atau keluar dari family.

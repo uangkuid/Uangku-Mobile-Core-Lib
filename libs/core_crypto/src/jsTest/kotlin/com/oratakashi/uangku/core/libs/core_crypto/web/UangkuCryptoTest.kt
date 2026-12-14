@@ -412,4 +412,65 @@ class UangkuCryptoTest {
         memberKey.destroy()
         assertEquals("SESSION_DESTROYED", rejectionOf(crypto.openFamilyEnvelope(memberKey, sealedName, name, owner.signPublicKeyBase64)).code)
     }
+
+    @Test
+    fun family_secret_key_lets_a_member_open_the_key_and_survives_rotation() = runTest(timeout = timeout) {
+        val familyId = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+        val memberId = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"
+        val owner = crypto.prepareRegistration("owner", null, iterations).await().session
+        val member = crypto.prepareRegistration("member", null, iterations).await().session
+        val created = crypto.createFamilyKey(owner, userId, familyId).await()
+        val secretKey = crypto.generateSecretKey().await()
+
+        val wrap = crypto.sealFamilySecret(owner, userId, created.familyKey, secretKey, 1).await()
+        assertEquals(1, wrap.keyVersion)
+        assertEquals(1, wrap.secretGeneration)
+        assertEquals(userId, crypto.envelopeSigner(wrap.secretKek).await())
+
+        val granted = crypto.selfGrantFamilyKey(
+            member, memberId, familyId, 1, 1, created.publicKeyBase64, wrap.secretWrappedPrivateKey, secretKey,
+        ).await()
+        assertEquals(member.publicKeyBase64, granted.ownMemberKey.recipientPublicKeyBase64)
+        val reopened = crypto.openFamilyKey(
+            member, memberId, familyId, 1, created.publicKeyBase64, granted.ownMemberKey.wrappedPrivateKey,
+            arrayOf(member.signPublicKeyBase64),
+        ).await()
+        val name = EnvelopeContextInput("families", familyId, "name", familyId, 1)
+        val sealedName = crypto.sealEnvelope(owner, userId, created.publicKeyBase64, name, "Keluarga").await()
+        assertEquals("Keluarga", crypto.openFamilyEnvelope(reopened, sealedName, name, owner.signPublicKeyBase64).await())
+
+        val wrongSecret = crypto.generateSecretKey().await()
+        assertEquals(
+            "INTEGRITY_CHECK_FAILURE",
+            rejectionOf(
+                crypto.selfGrantFamilyKey(member, memberId, familyId, 1, 1, created.publicKeyBase64, wrap.secretWrappedPrivateKey, wrongSecret),
+            ).code,
+        )
+        assertEquals(
+            "KEY_MISMATCH",
+            rejectionOf(
+                crypto.selfGrantFamilyKey(member, memberId, familyId, 1, 1, member.publicKeyBase64, wrap.secretWrappedPrivateKey, secretKey),
+            ).code,
+        )
+
+        // The rotating admin carries the secret through secret_kek, without typing it.
+        val fromKek = FamilySecretInput(1, wrap.secretWrappedPrivateKey, wrap.secretKek, arrayOf(owner.signPublicKeyBase64), null)
+        val rotated = crypto.rotateFamilyKeyWithSecret(owner, userId, created.familyKey, emptyArray(), fromKek).await()
+        val next = rotated.secretWrap ?: fail("a family with a Secret Key gets a secret wrap")
+        assertEquals(2, next.keyVersion)
+        crypto.selfGrantFamilyKey(
+            member, memberId, familyId, 2, 1, rotated.publicKeyBase64, next.secretWrappedPrivateKey, secretKey,
+        ).await()
+
+        val typedWrong = FamilySecretInput(1, wrap.secretWrappedPrivateKey, null, emptyArray(), wrongSecret)
+        assertEquals(
+            "INTEGRITY_CHECK_FAILURE",
+            rejectionOf(crypto.rotateFamilyKeyWithSecret(owner, userId, created.familyKey, emptyArray(), typedWrong)).code,
+        )
+        val both = FamilySecretInput(1, wrap.secretWrappedPrivateKey, wrap.secretKek, arrayOf(owner.signPublicKeyBase64), secretKey)
+        assertEquals(
+            "INVALID_ARGUMENT",
+            rejectionOf(crypto.rotateFamilyKeyWithSecret(owner, userId, created.familyKey, emptyArray(), both)).code,
+        )
+    }
 }
