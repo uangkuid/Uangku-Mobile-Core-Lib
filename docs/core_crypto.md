@@ -231,6 +231,10 @@ yang memberi.
     `openSecret(qr, unseal_key)` → `UangkuSecretKey` → `deriveSecret` + `selfGrant`.
   - Web: `createFamilyInvite`, `familyInviteCode`, `familyInviteQrFrame`, `parseFamilyInviteQr`,
     `openFamilyInvitePreview`, `openFamilyInviteSecret`, `normalizeFamilyInviteCode`.
+- **Vektor silang §9.2–§9.3**: `support/FamilyVectors.kt` berisi nilai dari referensi PHP (`familySecretKek`,
+  `familySecretWrapAad`, wrap RSA-4096 buatan PHP, `InviteTotp` seed/K_p/AAD/kode/normalisasi, preview dan secret
+  tersegel). `FamilyVectorTest` mengujinya di Android host dan JS; `FamilyInviteTest` juga memakai vektor SHA-256
+  RFC 6238 seperti `FamilyInviteTotpTest` di BE.
 - **Nama anggota** (`encryption.md` §9.4): `display_name` adalah envelope v3 yang ditulis anggota itu sendiri ke family
   key, konteks `FamilyKeyring.displayNameContext(familyId, memberId, display_name_revision)` =
   `(family_members, user id anggota, display_name, id family, revision)`. Dikirim lewat `PUT /family/{id}/profile`
