@@ -380,9 +380,19 @@ class FamilyKeyring(
         fun secretKekContext(familyId: String, keyVersion: Long) =
             EnvelopeContext(SECRET_TABLE, familyId, SECRET_FIELD, familyId, keyVersion)
 
+        /**
+         * The context of a member's `display_name` (`docs/encryption.md` §9.4): the member seals their own name to
+         * the family key for `(family_members, member user id, display_name, family id, display_name_revision)`.
+         * The rotation manifest lists it as a `family_members` record; [rekey] moves it like any other family data.
+         */
+        fun displayNameContext(familyId: String, memberId: String, revision: Long) =
+            EnvelopeContext(MEMBERS_TABLE, memberId, DISPLAY_NAME_FIELD, familyId, revision)
+
         private const val TABLE = "family_member_keys"
         private const val FIELD = "wrapped_private_key"
         private const val SECRET_TABLE = "family_keys"
         private const val SECRET_FIELD = "secret_kek"
+        private const val MEMBERS_TABLE = "family_members"
+        private const val DISPLAY_NAME_FIELD = "display_name"
     }
 }

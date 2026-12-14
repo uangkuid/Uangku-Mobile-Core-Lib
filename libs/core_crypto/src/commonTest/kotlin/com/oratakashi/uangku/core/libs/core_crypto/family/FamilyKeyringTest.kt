@@ -259,4 +259,27 @@ class FamilyKeyringTest {
             keyring.rekey(current, otherNext, written, name, listOf(member.signPublicKeyBase64), renamed, owner, ownerId)
         }
     }
+
+    @Test
+    fun a_member_seals_their_display_name_to_the_family_and_rotation_moves_it() = runTest(timeout = timeout) {
+        val owner = session()
+        val member = session()
+        val current = keyring.create(familyId, owner, ownerId).key
+        val named = FamilyKeyring.displayNameContext(familyId, memberId, 1)
+        assertEquals("uangku-env-v3|family_members|$memberId|display_name|$familyId|1", named.canonical)
+
+        val written = envelope.seal(current.publicKeyBase64, named, member.signer(memberId), "Ibu Sari".encodeToByteArray())
+        assertEquals("Ibu Sari", envelope.open(current.privateKeyPem, written, named, member.signPublicKeyBase64).decodeToString())
+        // Another member's row, or the family's own name, is another context.
+        assertFailsWith<CryptoException.SignatureInvalid> {
+            envelope.open(current.privateKeyPem, written, FamilyKeyring.displayNameContext(familyId, ownerId, 1), member.signPublicKeyBase64)
+        }
+
+        // A manifest record of table family_members, moved to the next key for display_name_revision + 1.
+        val next = keyring.rotate(current, owner, ownerId, emptyList(), SafetyNumberTrust(emptyMap())).key
+        val moved = FamilyKeyring.displayNameContext(familyId, memberId, 2)
+        val rekeyed = keyring.rekey(current, next, written, named, listOf(member.signPublicKeyBase64), moved, owner, ownerId)
+        assertEquals(ownerId, rekeyed.signerId)
+        assertEquals("Ibu Sari", envelope.open(next.privateKeyPem, rekeyed, moved, owner.signPublicKeyBase64).decodeToString())
+    }
 }

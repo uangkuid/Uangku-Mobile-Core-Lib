@@ -186,7 +186,9 @@ yang memberi.
   family dengan 423.
   1. `POST /family/{id}/rotation` untuk memulai.
   2. `rotate` untuk mendapat key kandidat (atau buka kandidat simpanan untuk versi yang sama), lalu simpan kandidat itu.
-  3. Untuk setiap record di `GET …/rotation/records`, panggil `rekey`.
+  3. Untuk setiap record di `GET …/rotation/records`, panggil `rekey`. Manifest memuat `families.name`,
+     `family_members.display_name` (§9.4), `wallets.name`/`amount`, `transactions.amount`/`note`, dan
+     `wallet_snapshots.balance` terbaru, masing-masing dengan konteksnya sendiri.
   4. Unggah hasilnya per batch ke `POST …/rotation/records`.
   5. Kirim `POST …/rotation/commit` dengan `public_key`, `key_version`, dan `member_keys`.
   - Satu record saja yang gagal diverifikasi menghentikan rotasi (`DELETE …/rotation`) sampai record itu disegel
@@ -229,6 +231,11 @@ yang memberi.
     `openSecret(qr, unseal_key)` → `UangkuSecretKey` → `deriveSecret` + `selfGrant`.
   - Web: `createFamilyInvite`, `familyInviteCode`, `familyInviteQrFrame`, `parseFamilyInviteQr`,
     `openFamilyInvitePreview`, `openFamilyInviteSecret`, `normalizeFamilyInviteCode`.
+- **Nama anggota** (`encryption.md` §9.4): `display_name` adalah envelope v3 yang ditulis anggota itu sendiri ke family
+  key, konteks `FamilyKeyring.displayNameContext(familyId, memberId, display_name_revision)` =
+  `(family_members, user id anggota, display_name, id family, revision)`. Dikirim lewat `PUT /family/{id}/profile`
+  dan disegel ulang oleh rotasi (`rekey`, setelahnya `kid` adalah admin yang merotasi). Web: `sealEnvelope` /
+  `openFamilyEnvelope` dengan `EnvelopeContextInput("family_members", …)`.
 - Data family (nama family, wallet family dan transaksinya) memakai `HybridEnvelopeCryptor`: segel ke
   `FamilyKey.publicKeyBase64` dan buka dengan `FamilyKey.privateKeyPem`. `FamilyKey.destroy()` dipanggil saat
   logout atau keluar dari family.

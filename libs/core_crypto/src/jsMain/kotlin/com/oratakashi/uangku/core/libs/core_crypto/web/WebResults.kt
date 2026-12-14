@@ -119,7 +119,11 @@ class KeyFingerprintResult internal constructor(
  */
 @JsExport
 class EnvelopeContextInput(
-    /** The table the value lives in, e.g. `wallets`, `wallet_transactions`, `family_member_keys`. */
+    /**
+     * The table the value lives in, e.g. `wallets`, `wallet_transactions`, `family_member_keys`, or
+     * `family_members` for a member's `display_name` (record id = member user id, scope = family id, revision =
+     * `display_name_revision`; seal it to the family key, `docs/encryption.md` §9.4).
+     */
     val table: String,
     /** The row's id (client-generated UUID), so an envelope cannot be moved to another row. */
     val recordId: String,
