@@ -117,7 +117,8 @@ class FamilyKeyring(
      * [deriveSecret] from the typed Secret Key) and the [currentSecretWrappedPrivateKey] the server holds for
      * [current] (`GET /family/{id}/secret-wrap`). The secret must open that wrap to [current]'s own private
      * key, so a KEK of another Secret Key or generation is never carried forward; the new key is then sealed
-     * under it as [RotatedFamilyKey.secretWrap] (the commit's `secret_wrapped_private_key` and `secret_kek`).
+     * under it as [RotatedFamilyKey.secretWrap] (the commit's `secret_wrapped_private_key`,
+     * `secret_kek` and `secret_generation`, which stays the same).
      *
      * @throws IllegalArgumentException if [members] repeats a user or contains [userId], or only one of
      *   [secret] and [currentSecretWrappedPrivateKey] is given, or [secret] is another family's.
@@ -211,10 +212,12 @@ class FamilyKeyring(
      * admin rotating the key uses. [signerSignPublicKeysBase64] are the `sign_public_key`(s) of its `kid` (the
      * admin who last set or carried the Secret Key) from this device's own pins.
      *
-     * `secret_kek` names no generation, so pass the [secretGeneration] the family has now; [rotate] then checks
-     * this KEK against the current secret wrap before it carries it forward.
+     * Take `secret_kek` and [secretGeneration] from one `GET /family/{id}/secret-wrap` response (admins only). The
+     * generation is in the envelope's context, so the KEK of a replaced Secret Key does not open as the current
+     * one; refuse a generation lower than the highest this device has seen for the family.
      *
-     * @throws CryptoException.SignatureInvalid if no candidate key signed it for this family and key version.
+     * @throws CryptoException.SignatureInvalid if no candidate key signed it for this family and generation.
+     * @throws CryptoException.DecryptionFailure if it was sealed to another `key_version`'s family key.
      */
     suspend fun openSecret(
         key: FamilyKey,
@@ -225,7 +228,7 @@ class FamilyKeyring(
         ensureAlive(key)
         FamilySecretKdf.aad(key.familyId, key.keyVersion, secretGeneration)
         val kek = envelope.openWithAnyKey(
-            key.privateKeyPem, secretKek, secretKekContext(key.familyId, key.keyVersion), signerSignPublicKeysBase64,
+            key.privateKeyPem, secretKek, secretKekContext(key.familyId, secretGeneration), signerSignPublicKeysBase64,
         )
         if (kek.size != FamilySecretKdf.KEK_SIZE) {
             kek.fill(0)
@@ -250,7 +253,7 @@ class FamilyKeyring(
         try {
             val wrapped = symmetricCipher.seal(secret.kek, der, aad).toBase64()
             val sealedKek = envelope.seal(
-                key.publicKeyBase64, secretKekContext(key.familyId, key.keyVersion), session.signer(userId), kek,
+                key.publicKeyBase64, secretKekContext(key.familyId, secret.secretGeneration), session.signer(userId), kek,
             )
             return FamilySecretWrap(key.keyVersion, secret.secretGeneration, wrapped, sealedKek)
         } finally {
@@ -374,11 +377,11 @@ class FamilyKeyring(
             EnvelopeContext(TABLE, memberId, FIELD, familyId, keyVersion)
 
         /**
-         * The context `secret_kek` is sealed for (`docs/encryption.md` §9.2): the family's key of [keyVersion]
-         * holds the KEK of its Family Secret Key.
+         * The context `secret_kek` is sealed for (`docs/encryption.md` §9.2): the revision is the
+         * `secret_generation`. The `key_version` is bound by the family key the envelope is sealed to.
          */
-        fun secretKekContext(familyId: String, keyVersion: Long) =
-            EnvelopeContext(SECRET_TABLE, familyId, SECRET_FIELD, familyId, keyVersion)
+        fun secretKekContext(familyId: String, secretGeneration: Long) =
+            EnvelopeContext(SECRET_TABLE, familyId, SECRET_FIELD, familyId, secretGeneration)
 
         /**
          * The context of a member's `display_name` (`docs/encryption.md` §9.4): the member seals their own name to

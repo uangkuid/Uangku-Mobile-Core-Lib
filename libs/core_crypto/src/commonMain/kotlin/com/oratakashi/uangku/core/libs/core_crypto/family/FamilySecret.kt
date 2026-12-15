@@ -43,7 +43,7 @@ class FamilySecret internal constructor(
  * @property secretWrappedPrivateKey send as `secret_wrapped_private_key`: base64 of
  *   `0x02 ‖ iv12 ‖ AES-256-GCM(KEK, PKCS#8 DER) ‖ tag16`, AAD `uangku-fsk-v1|<family>|<key_version>|<secret_generation>`.
  * @property secretKek send as `secret_kek`: the KEK as an envelope v3 sealed to the family key of [keyVersion],
- *   context `(family_keys, family id, secret_kek, family id, key_version)`.
+ *   context `(family_keys, family id, secret_kek, family id, secret_generation)`.
  */
 class FamilySecretWrap(
     val keyVersion: Long,

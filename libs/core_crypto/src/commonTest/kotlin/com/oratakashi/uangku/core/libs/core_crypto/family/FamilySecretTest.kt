@@ -132,7 +132,8 @@ class FamilySecretTest {
         )
         assertContentEquals(der(rotated.key), der(granted.key))
         keyring.openSecret(rotated.key, next.secretKek, 1, listOf(owner.signPublicKeyBase64))
-        assertFailsWith<CryptoException.SignatureInvalid> {
+        // Same context (the generation did not change): only the key it is sealed to tells the versions apart.
+        assertFailsWith<CryptoException.DecryptionFailure> {
             keyring.openSecret(rotated.key, wrap.secretKek, 1, listOf(owner.signPublicKeyBase64))
         }
 
@@ -146,12 +147,18 @@ class FamilySecretTest {
         val oldSecret = UangkuSecretKey.generate()
         val newSecret = UangkuSecretKey.generate()
         val old = keyring.sealSecret(created.key, keyring.deriveSecret(familyId, oldSecret, 1), owner, ownerId)
-        // "Change Secret Key": generation 2 on the same key version, so both secret_kek share one context.
+        // "Change Secret Key": generation 2 on the same key version, so both secret_kek are sealed to the same family key.
         val current = keyring.sealSecret(created.key, keyring.deriveSecret(familyId, newSecret, 2), owner, ownerId)
         val trust = SafetyNumberTrust(emptyMap())
 
-        // A server serving the old secret_kek cannot get the new key sealed under the old Secret Key.
-        val staleKek = keyring.openSecret(created.key, old.secretKek, 2, listOf(owner.signPublicKeyBase64))
+        // The generation is in the context: the old secret_kek does not open as the current one, nor the reverse.
+        val signers = listOf(owner.signPublicKeyBase64)
+        assertFailsWith<CryptoException.SignatureInvalid> { keyring.openSecret(created.key, old.secretKek, 2, signers) }
+        assertFailsWith<CryptoException.SignatureInvalid> { keyring.openSecret(created.key, current.secretKek, 1, signers) }
+        keyring.openSecret(created.key, current.secretKek, 2, signers)
+
+        // The old Secret Key under the current generation's number: rotate checks it against the wrap as well.
+        val staleKek = keyring.deriveSecret(familyId, oldSecret, 2)
         assertFailsWith<CryptoException.IntegrityCheckFailure> {
             keyring.rotate(created.key, owner, ownerId, emptyList(), trust, staleKek, current.secretWrappedPrivateKey)
         }

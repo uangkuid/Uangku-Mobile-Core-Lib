@@ -18,6 +18,12 @@ internal object FamilyVectors {
     const val FSK_AAD_V1_G1 = "uangku-fsk-v1|1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d|1|1"
     const val FSK_AAD_V7_G3 = "uangku-fsk-v1|1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d|7|3"
 
+    /** `EncryptionHelper::familySecretKekAad` (commit c696cfe): the context of `secret_kek`, revision = generation. */
+    const val FSK_KEK_AAD_G3 =
+        "uangku-env-v3|family_keys|1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d|secret_kek|1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d|3"
+    const val FSK_KEK_AAD_OTHER_FAMILY_G2 =
+        "uangku-env-v3|family_keys|9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d|secret_kek|9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d|2"
+
     /** `secret_wrapped_private_key` for [FSK_KEY_VERSION] and [FSK_GENERATION], sealed by PHP. */
     const val FSK_KEY_VERSION = 2L
     const val FSK_GENERATION = 3L

@@ -201,21 +201,22 @@ yang memberi.
   - `sealSecret(key, secret, session, userId)` → `FamilySecretWrap`: `secret_wrapped_private_key` =
     `0x02‖iv‖AES-GCM(KEK, PKCS#8 DER)‖tag` dengan AAD `uangku-fsk-v1|<family>|<key_version>|<secret_generation>`,
     plus `secret_kek` = KEK sebagai envelope v3 ke family key, konteks
-    `(family_keys, id family, secret_kek, id family, key_version)`. Dipakai untuk `POST /family` (generasi 1) dan
+    `(family_keys, id family, secret_kek, id family, secret_generation)`. `key_version` terikat lewat family key tujuan
+    segelnya. Dipakai untuk `POST /family` (generasi 1) dan
     `PUT /family/{id}/secret` (Secret Key baru, generasi tersimpan + 1).
   - `selfGrant(familyId, keyVersion, publicKey, secretWrap, secret, session, userId)` → `SelfGrantedFamilyKey`:
     membuka wrap dari `GET secret-wrap`, membuktikan `public_key` (`KeyMismatch`), lalu membungkusnya untuk diri
     sendiri (`POST my-key`). Secret Key, generasi, versi, atau family yang salah → `IntegrityCheckFailure`.
-  - `openSecret(key, secretKek, secretGeneration, signerKeys)` → `FamilySecret` dari `secret_kek`, untuk admin
-    yang merotasi tanpa mengetik Secret Key. `rotate(…, secret, currentSecretWrappedPrivateKey)` lalu mengisi
-    `RotatedFamilyKey.secretWrap` untuk versi baru (generasi tetap).
-  - `rotate` memeriksa dulu bahwa `secret` membuka wrap yang sekarang ke private key `current` sendiri. Alasannya:
-    konteks `secret_kek` tidak memuat generasi, jadi setelah Ganti Secret Key ada dua `secret_kek` sah untuk konteks
-    yang sama. Tanpa cek ini, server yang dibobol bisa menyajikan KEK lama supaya key baru tersegel ke Secret Key lama
-    yang masih dipegang anggota yang dicabut. App menyimpan `secret_generation` tertinggi yang pernah ia lihat per
+  - `openSecret(key, secretKek, secretGeneration, signerKeys)` → `FamilySecret` dari `secret_kek`
+    (`GET /family/{id}/secret-wrap`, hanya untuk admin, satu snapshot dengan `secret_generation`), untuk admin yang
+    merotasi tanpa mengetik Secret Key. `rotate(…, secret, currentSecretWrappedPrivateKey)` lalu mengisi
+    `RotatedFamilyKey.secretWrap` untuk versi baru (generasi tetap). Commit juga mengirim `secret_generation`-nya.
+    Kalau commit ditolak dengan `409` `secret_generation_changed`, segel kandidat yang **sama** dengan Secret Key
+    terbaru lewat `sealSecret`; jangan memanggil `rotate` lagi.
+  - `rotate` memeriksa dulu bahwa `secret` membuka wrap yang sekarang ke private key `current` sendiri.
+    `secret_kek` lama sudah gagal dibuka sebagai generasi yang sekarang (`SignatureInvalid`), karena generasi ada di
+    konteksnya. Cek ini pertahanan tambahan, dan juga menolak Secret Key lama yang diketik admin. App menyimpan `secret_generation` tertinggi yang pernah ia lihat per
     family dan menolak yang lebih rendah (sama seperti watermark `key_version`).
-  - Saat ini BE belum mengembalikan `secret_kek` di respons mana pun, jadi admin yang merotasi memakai
-    `deriveSecret` dari Secret Key yang diketik sampai ada endpoint-nya.
   - Web: `sealFamilySecret`, `selfGrantFamilyKey`, `rotateFamilyKeyWithSecret(…, FamilySecretInput)`.
 - **Undangan berbasis waktu** (`family/FamilyInvites`, `encryption.md` §9.3), identik dengan PHP `InviteTotp`.
   - `create(familyName, inviterName, familySecretKey?)` → `FamilyInvitation`: id UUID v4, `invite_secret` dan `K_q`

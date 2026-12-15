@@ -80,7 +80,7 @@ class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
  * candidate was already sent. See `docs/core_crypto.md`.
  *
  * [secretWrap] is set when the rotation carried a Family Secret Key: send it as the commit's
- * `secret_wrapped_private_key` and `secret_kek` (persist it with the candidate; it is not secret either).
+ * `secret_wrapped_private_key`, `secret_kek` and `secret_generation` (persist it with the candidate; it is not secret either).
  */
 class RotatedFamilyKey(
     val key: FamilyKey,

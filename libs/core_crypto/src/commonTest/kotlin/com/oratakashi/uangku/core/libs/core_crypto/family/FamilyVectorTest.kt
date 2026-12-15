@@ -39,6 +39,11 @@ class FamilyVectorTest {
         )
         assertEquals(FamilyVectors.FSK_AAD_V1_G1, FamilySecretKdf.aad(FamilyVectors.FSK_FAMILY, 1, 1))
         assertEquals(FamilyVectors.FSK_AAD_V7_G3, FamilySecretKdf.aad(FamilyVectors.FSK_FAMILY, 7, 3))
+        assertEquals(FamilyVectors.FSK_KEK_AAD_G3, FamilyKeyring.secretKekContext(FamilyVectors.FSK_FAMILY, 3).canonical)
+        assertEquals(
+            FamilyVectors.FSK_KEK_AAD_OTHER_FAMILY_G2,
+            FamilyKeyring.secretKekContext("9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", 2).canonical,
+        )
     }
 
     @Test

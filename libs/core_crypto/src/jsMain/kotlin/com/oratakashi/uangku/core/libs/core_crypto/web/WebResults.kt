@@ -204,7 +204,7 @@ class RotatedFamilyKeyResult internal constructor(
     val familyKey: FamilyKey,
     /**
      * Set by [UangkuCrypto.rotateFamilyKeyWithSecret]: send as the commit's `secret_wrapped_private_key` and
-     * `secret_kek`, and persist it with the candidate (not secret). Null without a Family Secret Key.
+     * `secret_kek`, with its `secret_generation`, and persist it with the candidate (not secret). Null without a Family Secret Key.
      */
     val secretWrap: FamilySecretWrapResult?,
 )
@@ -217,7 +217,7 @@ class RotatedFamilyKeyResult internal constructor(
 class FamilySecretWrapResult internal constructor(
     /** The `key_version` of the family key it holds. */
     val keyVersion: Int,
-    /** Send as `secret_generation` where the route asks for it (`PUT /family/{id}/secret`). */
+    /** Send as `secret_generation` (`PUT /family/{id}/secret` and the rotation commit). */
     val secretGeneration: Int,
     /** Send as `secret_wrapped_private_key`: base64 `0x02‖iv‖ct‖tag`. */
     val secretWrappedPrivateKey: String,
@@ -236,7 +236,7 @@ class SelfGrantedFamilyKeyResult internal constructor(
 
 /**
  * Input: the Family Secret Key a rotation carries forward. Give exactly one source: [secretKek] (the family's
- * `secret_kek` envelope JSON, opened with the current family key; [secretKekSignerKeysBase64] are its `kid`'s
+ * `secret_kek` envelope JSON from `GET /family/{id}/secret-wrap`, admins only, opened with the current family key; [secretKekSignerKeysBase64] are its `kid`'s
  * `sign_public_key`s from the app's verified pins) or [secretKey] (the Secret Key typed by the admin).
  */
 @JsExport
