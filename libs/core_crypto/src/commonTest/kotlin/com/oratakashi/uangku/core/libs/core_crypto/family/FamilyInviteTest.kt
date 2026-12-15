@@ -121,11 +121,11 @@ class FamilyInviteTest {
         fun container(size: Int, version: Byte = 2) =
             "\"" + EncodingUtils.encodeBase64(ByteArray(size).also { it[0] = version }) + "\""
 
-        for (bad in listOf("\"\"", "\"not base64!\"", "null", "7", "{}", container(28), container(29, version = 1))) {
+        for (bad in listOf("\"\"", "\"not base64!\"", "null", "7", "{}", container(28), container(29), container(66), container(68), container(67, version = 1))) {
             assertFailsWith<CryptoException.InvalidCiphertextFormat>(bad) { invites.parseQrFrame(frame(bad)) }
         }
         // Well-formed but not authentic: the scan takes it, openSecret refuses it.
-        val qr = invites.parseQrFrame(frame(container(64)))
+        val qr = invites.parseQrFrame(frame(container(67)))
         assertFailsWith<CryptoException.IntegrityCheckFailure> { invites.openSecret(qr, key) }
     }
 

@@ -462,6 +462,24 @@ class UangkuCryptoTest {
             member, memberId, familyId, 2, 1, rotated.publicKeyBase64, next.secretWrappedPrivateKey, secretKey,
         ).await()
 
+        // The Secret Key changed before the commit: the same candidate is resealed, from secret_kek alone.
+        val newSecretKey = crypto.generateSecretKey().await()
+        val changed = crypto.sealFamilySecret(owner, userId, created.familyKey, newSecretKey, 2).await()
+        val changedKek = FamilySecretInput(
+            2, changed.secretWrappedPrivateKey, changed.secretKek, arrayOf(owner.signPublicKeyBase64), null,
+        )
+        val resealed = crypto.resealFamilySecret(owner, userId, created.familyKey, rotated.familyKey, changedKek).await()
+        assertEquals(2, resealed.keyVersion)
+        assertEquals(2, resealed.secretGeneration)
+        crypto.selfGrantFamilyKey(
+            member, memberId, familyId, 2, 2, rotated.publicKeyBase64, resealed.secretWrappedPrivateKey, newSecretKey,
+        ).await()
+        val typedOld = FamilySecretInput(2, changed.secretWrappedPrivateKey, null, emptyArray(), secretKey)
+        assertEquals(
+            "INTEGRITY_CHECK_FAILURE",
+            rejectionOf(crypto.resealFamilySecret(owner, userId, created.familyKey, rotated.familyKey, typedOld)).code,
+        )
+
         val typedWrong = FamilySecretInput(1, wrap.secretWrappedPrivateKey, null, emptyArray(), wrongSecret)
         assertEquals(
             "INTEGRITY_CHECK_FAILURE",

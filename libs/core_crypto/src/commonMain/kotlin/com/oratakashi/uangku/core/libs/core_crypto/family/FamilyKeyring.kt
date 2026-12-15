@@ -263,6 +263,37 @@ class FamilyKeyring(
     }
 
     /**
+     * The secret wrap of an existing rotation [candidate] under the family's current [secret], after the commit
+     * answered `409` `secret_generation_changed`: the Secret Key changed since [rotate]. Replace the saved
+     * [RotatedFamilyKey.secretWrap] with it and commit the same candidate again; never call [rotate] again for it.
+     *
+     * Like [rotate], [secret] must open [currentSecretWrappedPrivateKey] (a fresh `GET /family/{id}/secret-wrap`) to
+     * [current]'s own private key, so an old Secret Key typed under the new generation is refused. [sealSecret]
+     * makes no such check.
+     *
+     * @throws IllegalArgumentException if [candidate] is not the next version of [current]'s family, [secret] is
+     *   another family's, or a key is destroyed.
+     * @throws CryptoException.IntegrityCheckFailure if [secret] does not open [currentSecretWrappedPrivateKey].
+     * @throws CryptoException.KeyMismatch if that wrap holds another key than [current]'s.
+     */
+    suspend fun resealSecret(
+        current: FamilyKey,
+        candidate: FamilyKey,
+        secret: FamilySecret,
+        currentSecretWrappedPrivateKey: String,
+        session: UnlockedSession,
+        userId: String,
+    ): FamilySecretWrap {
+        ensureAlive(current)
+        ensureAlive(candidate)
+        require(current.familyId == candidate.familyId && candidate.keyVersion == current.keyVersion + 1) {
+            "The candidate must be the next version of the same family"
+        }
+        requireSecretHolds(current, secret, currentSecretWrappedPrivateKey)
+        return sealSecret(candidate, secret, session, userId)
+    }
+
+    /**
      * Opens the family key from `GET /family/{id}/secret-wrap` (`public_key`, `key_version`,
      * `secret_generation`, `secret_wrapped_private_key`) with the member's [secret], then wraps it for this
      * member ([userId], to [session]'s own key, signed by themself): the body of `POST /family/{id}/my-key`,

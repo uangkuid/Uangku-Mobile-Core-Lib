@@ -146,9 +146,12 @@ yang memberi.
       `secret_generation` dari `secretWrap` simpanan kalau family punya Secret Key. Kalau rotasinya sudah di-abort
       atau kedaluwarsa, mulai rotasi baru untuk versi yang sama, segel ulang semua record ke kandidat yang sama, lalu
       commit dengan isi simpanan yang sama.
-    - `409` `secret_generation_changed` (Secret Key diganti setelah kandidat dibuat): segel kandidat yang **sama**
-      dengan Secret Key dan generasi terbaru lewat `sealSecret` (web: `sealFamilySecret`), ganti `secretWrap` di
-      simpanan dengan hasilnya, lalu commit lagi. Jangan memanggil `rotate` lagi.
+    - `409` `secret_generation_changed` (Secret Key diganti setelah kandidat dibuat): ambil ulang
+      `GET /family/{id}/secret-wrap`, lalu segel kandidat yang **sama** lewat `resealSecret` (web:
+      `resealFamilySecret`) dengan secret terbaru: dari `secret_kek` (`openSecret`) atau Secret Key yang diketik
+      (`deriveSecret`). Fungsi ini memeriksa dulu bahwa secret itu membuka wrap yang sekarang ke private key `current`,
+      jadi Secret Key lama yang diketik ditolak (`IntegrityCheckFailure`); `sealSecret` tidak memeriksanya, jadi jangan
+      dipakai di sini. Ganti `secretWrap` di simpanan dengan hasilnya, lalu commit lagi. Jangan memanggil `rotate` lagi.
     - Simpanan itu **tidak** dihapus saat abort atau kedaluwarsa. Simpanan hanya dihapus setelah versi itu
       di-commit: oleh commit sendiri, atau karena `my-key` menunjukkan versi itu (atau yang lebih baru) sudah
       tersimpan dengan key lain, yang kemudian dibuka.
@@ -224,7 +227,8 @@ yang memberi.
     `secret_kek` lama sudah gagal dibuka sebagai generasi yang sekarang (`SignatureInvalid`), karena generasi ada di
     konteksnya. Cek ini pertahanan tambahan, dan juga menolak Secret Key lama yang diketik admin. App menyimpan `secret_generation` tertinggi yang pernah ia lihat per
     family dan menolak yang lebih rendah (sama seperti watermark `key_version`).
-  - Web: `sealFamilySecret`, `selfGrantFamilyKey`, `rotateFamilyKeyWithSecret(…, FamilySecretInput)`.
+  - Web: `sealFamilySecret`, `selfGrantFamilyKey`, `rotateFamilyKeyWithSecret(…, FamilySecretInput)`,
+    `resealFamilySecret(…, FamilySecretInput)`.
 - **Undangan berbasis waktu** (`family/FamilyInvites`, `encryption.md` §9.3), identik dengan PHP `InviteTotp`.
   - `create(familyName, inviterName, familySecretKey?)` → `FamilyInvitation`: id UUID v4, `invite_secret` dan `K_q`
     acak; `totp_seed` / `K_p` = HKDF (`uangku-invite-totp-v1` / `uangku-invite-preview-v1`, salt kosong);
@@ -235,9 +239,14 @@ yang memberi.
     `last & 0x0f`, step 30 detik. `normalizeCode` (I/L → 1, O → 0, buang spasi dan `-`).
   - `qrFrame(invitation, epochSeconds)` → JSON `{"type":"uangku-invite-v1","id","code","preview_key","sealed_secret"}`
     (`sealed_secret` tidak ada kalau family tanpa Secret Key). Seed dan `K_q` tidak pernah masuk QR.
-  - Penjoin: `parseQrFrame` → `openPreview(qr, sealed_preview)` → join `{invitation_id, code}` →
-    `openSecret(qr, unseal_key)` → `UangkuSecretKey` → `deriveSecret` + `selfGrant`. `parseQrFrame` menolak
-    `sealed_secret` yang strukturnya rusak (`InvalidCiphertextFormat`), sebelum join menghabiskan undangan.
+  - Penjoin: `parseQrFrame` → `openPreview(qr, sealed_preview)` → join `{invitation_id, code}`. `parseQrFrame`
+    menolak `sealed_secret` yang strukturnya rusak atau panjangnya bukan satu Secret Key (`InvalidCiphertextFormat`),
+    sebelum join menghabiskan undangan. Setelah join:
+    - QR membawa `sealed_secret` (`qr.sealedSecret != null`, web: `hasSecretKey`): `openSecret(qr, unseal_key)` →
+      `UangkuSecretKey` → `deriveSecret` + `selfGrant`.
+    - QR tanpa `sealed_secret`: jangan panggil `openSecret` (`IllegalArgumentException`). Kalau respons join berisi
+      `has_secret_key: true`, anggota mengetik Secret Key lalu `deriveSecret` + `selfGrant`. Kalau `false`, anggota
+      menunggu admin memberikan family key (`grant`).
   - Web: `createFamilyInvite`, `familyInviteCode`, `familyInviteQrFrame`, `parseFamilyInviteQr`,
     `openFamilyInvitePreview`, `openFamilyInviteSecret`, `normalizeFamilyInviteCode`.
 - **Vektor silang §9.2–§9.3**: `support/FamilyVectors.kt` berisi nilai dari referensi PHP (`familySecretKek`,

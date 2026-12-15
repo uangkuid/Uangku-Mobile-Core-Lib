@@ -390,6 +390,31 @@ class UangkuCrypto {
     }
 
     /**
+     * The new [RotatedFamilyKeyResult.secretWrap] of an existing rotation [candidate] after the commit answered
+     * `409` `secret_generation_changed`. [secret] is the family's secret now (a fresh `GET /family/{id}/secret-wrap`):
+     * its `secret_kek`, or the typed Secret Key. It must open the current wrap to [current]'s own key, with the
+     * same errors as [rotateFamilyKeyWithSecret]. Save the result with the candidate and commit that again; do not
+     * rotate again.
+     */
+    fun resealFamilySecret(
+        session: UnlockedSession,
+        userId: String,
+        current: FamilyKey,
+        candidate: FamilyKey,
+        secret: FamilySecretInput,
+    ): Promise<FamilySecretWrapResult> = launch {
+        ensureAlive(session.isDestroyed || current.isDestroyed || candidate.isDestroyed)
+        val familySecret = secret.open(current)
+        try {
+            familyKeyring.resealSecret(
+                current.core, candidate.core, familySecret, secret.currentSecretWrappedPrivateKey, session.core, userId,
+            ).toResult()
+        } finally {
+            familySecret.destroy()
+        }
+    }
+
+    /**
      * Seals [familyKey] under the Family Secret Key [secretKey] (`UANGKU-…`, from [generateSecretKey]) at
      * [secretGeneration], with its KEK sealed to [familyKey] and signed by this [session] as [userId]: the
      * `secret_wrapped_private_key` and `secret_kek` of `POST /family` (generation 1, the key from

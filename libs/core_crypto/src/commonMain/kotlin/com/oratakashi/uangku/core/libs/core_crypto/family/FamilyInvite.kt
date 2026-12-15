@@ -170,7 +170,7 @@ class FamilyInvites(
         val id = json.string(QR_ID)?.takeIf { UUID.matches(it) } ?: throw invalidFrame(QR_ID)
         val code = json.string(QR_CODE)?.let(::normalizeCode) ?: throw invalidFrame(QR_CODE)
         val sealedSecret = if (QR_SEALED_SECRET in json) {
-            json.string(QR_SEALED_SECRET)?.takeIf(::isSealedData) ?: throw invalidFrame(QR_SEALED_SECRET)
+            json.string(QR_SEALED_SECRET)?.takeIf(::isSealedSecret) ?: throw invalidFrame(QR_SEALED_SECRET)
         } else {
             null
         }
@@ -329,10 +329,10 @@ class FamilyInvites(
                 null
             }
 
-        private fun isSealedData(base64: String): Boolean =
+        /** A container of exactly one formatted Secret Key: GCM keeps the plaintext's length. */
+        private fun isSealedSecret(base64: String): Boolean =
             try {
-                SealedData.fromBase64(base64)
-                true
+                SealedData.fromBase64(base64).bytes.size == SealedData.OVERHEAD_BYTES + UangkuSecretKey.FORMATTED_LENGTH
             } catch (_: CryptoException) {
                 false
             }

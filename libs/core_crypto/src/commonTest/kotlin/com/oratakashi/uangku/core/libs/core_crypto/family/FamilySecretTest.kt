@@ -186,6 +186,44 @@ class FamilySecretTest {
     }
 
     @Test
+    fun a_candidate_is_resealed_only_under_the_current_secret() = runTest(timeout = timeout) {
+        val owner = session()
+        val member = session()
+        val created = keyring.create(familyId, owner, ownerId)
+        val oldSecret = UangkuSecretKey.generate()
+        val newSecret = UangkuSecretKey.generate()
+        val old = keyring.sealSecret(created.key, keyring.deriveSecret(familyId, oldSecret, 1), owner, ownerId)
+        val candidate = keyring.rotate(
+            created.key, owner, ownerId, emptyList(), SafetyNumberTrust(emptyMap()),
+            keyring.deriveSecret(familyId, oldSecret, 1), old.secretWrappedPrivateKey,
+        ).key
+        // The Secret Key changes before the commit, which then answers 409 secret_generation_changed.
+        val current = keyring.sealSecret(created.key, keyring.deriveSecret(familyId, newSecret, 2), owner, ownerId)
+
+        suspend fun reseal(secret: FamilySecret, wrapped: String = current.secretWrappedPrivateKey, to: FamilyKey = candidate) =
+            keyring.resealSecret(created.key, to, secret, wrapped, owner, ownerId)
+
+        // The old Secret Key typed under the new generation.
+        assertFailsWith<CryptoException.IntegrityCheckFailure> { reseal(keyring.deriveSecret(familyId, oldSecret, 2)) }
+        val stranger = keyring.create(familyId, owner, ownerId)
+        val foreign = keyring.sealSecret(stranger.key, keyring.deriveSecret(familyId, newSecret, 2), owner, ownerId)
+        assertFailsWith<CryptoException.KeyMismatch> {
+            reseal(keyring.deriveSecret(familyId, newSecret, 2), foreign.secretWrappedPrivateKey)
+        }
+        assertFailsWith<IllegalArgumentException> { reseal(keyring.deriveSecret(familyId, newSecret, 2), to = created.key) }
+
+        // From secret_kek, without typing the Secret Key.
+        val wrap = reseal(keyring.openSecret(created.key, current.secretKek, 2, listOf(owner.signPublicKeyBase64)))
+        assertEquals(2L, wrap.keyVersion)
+        assertEquals(2L, wrap.secretGeneration)
+        val granted = keyring.selfGrant(
+            familyId, 2, candidate.publicKeyBase64, wrap.secretWrappedPrivateKey,
+            keyring.deriveSecret(familyId, newSecret, 2), member, memberId,
+        )
+        assertContentEquals(der(candidate), der(granted.key))
+    }
+
+    @Test
     fun pkcs8_pem_and_der_round_trip() = runTest(timeout = timeout) {
         val pem = rsa.generateKeyPair().privateKeyPem.copyBytes()
         val der = Pkcs8Pem.toDer(pem)
