@@ -106,7 +106,7 @@ class FamilyInvites(
         return create(randomUuidV4(), CryptographyRandom.nextBytes(KEY_SIZE), CryptographyRandom.nextBytes(KEY_SIZE), preview, familySecretKey)
     }
 
-    /** [create] from fixed inputs, for the cross vectors. Takes ownership of [inviteSecret] and [unsealKey]. */
+    /** [create] from fixed inputs, for the cross vectors. Takes ownership of [inviteSecret] and [unsealKey], also when it fails. */
     internal suspend fun create(
         id: String,
         inviteSecret: ByteArray,
@@ -114,28 +114,33 @@ class FamilyInvites(
         previewJson: String,
         familySecretKey: UangkuSecretKey?,
     ): FamilyInvitation {
-        checkId(id)
-        val seed = SecretBytes.wrap(hkdf(inviteSecret, INFO_TOTP))
-        val previewKey = SecretBytes.wrap(hkdf(inviteSecret, INFO_PREVIEW))
         val kq = SecretBytes.wrap(unsealKey)
-        inviteSecret.fill(0)
+        var seed: SecretBytes? = null
+        var previewKey: SecretBytes? = null
         try {
+            checkId(id)
+            seed = SecretBytes.wrap(hkdf(inviteSecret, INFO_TOTP))
+            previewKey = SecretBytes.wrap(hkdf(inviteSecret, INFO_PREVIEW))
             val sealedPreview = symmetricCipher.seal(previewKey, previewJson.encodeToByteArray(), aad(PART_PREVIEW, id)).toBase64()
             val sealedSecret = familySecretKey?.let {
                 symmetricCipher.seal(kq, it.formatted.encodeToByteArray(), aad(PART_SECRET, id)).toBase64()
             }
             return FamilyInvitation(id, seed, previewKey, kq, sealedPreview, sealedSecret)
         } catch (e: Throwable) {
-            seed.destroy()
-            previewKey.destroy()
+            seed?.destroy()
+            previewKey?.destroy()
             kq.destroy()
             throw e
+        } finally {
+            inviteSecret.fill(0)
         }
     }
 
     /** The code to type at [epochSeconds] (Unix time); the same code the QR carries. */
-    suspend fun code(invitation: FamilyInvitation, epochSeconds: Long): String =
-        code(invitation.totpSeed.copyBytes(), step(epochSeconds))
+    suspend fun code(invitation: FamilyInvitation, epochSeconds: Long): String {
+        val step = step(epochSeconds) // refuses a bad time before the seed is copied
+        return code(invitation.totpSeed.copyBytes(), step)
+    }
 
     /**
      * The QR payload at [epochSeconds]: `{"type":"uangku-invite-v1","id","code","preview_key","sealed_secret"}`
@@ -150,7 +155,8 @@ class FamilyInvites(
     }.toString()
 
     /**
-     * Reads a scanned QR payload.
+     * Reads a scanned QR payload. A `sealed_secret` that could never open is refused here, before the join uses up
+     * the invitation; whether it is authentic only shows in [openSecret].
      *
      * @throws CryptoException.InvalidCiphertextFormat if it is not an invitation frame of this version.
      */
@@ -163,11 +169,12 @@ class FamilyInvites(
         if (json.string(QR_TYPE) != QR_TYPE_VALUE) throw invalidFrame("type")
         val id = json.string(QR_ID)?.takeIf { UUID.matches(it) } ?: throw invalidFrame(QR_ID)
         val code = json.string(QR_CODE)?.let(::normalizeCode) ?: throw invalidFrame(QR_CODE)
-        val previewKey = json.string(QR_PREVIEW_KEY)?.let(::decodeKey) ?: throw invalidFrame(QR_PREVIEW_KEY)
-        val sealedSecret = when (val value = json[QR_SEALED_SECRET]) {
-            null -> null
-            else -> (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw invalidFrame(QR_SEALED_SECRET)
+        val sealedSecret = if (QR_SEALED_SECRET in json) {
+            json.string(QR_SEALED_SECRET)?.takeIf(::isSealedData) ?: throw invalidFrame(QR_SEALED_SECRET)
+        } else {
+            null
         }
+        val previewKey = json.string(QR_PREVIEW_KEY)?.let(::decodeKey) ?: throw invalidFrame(QR_PREVIEW_KEY)
         return FamilyInviteQr(id, code, SecretBytes.wrap(previewKey), sealedSecret)
     }
 
@@ -228,16 +235,24 @@ class FamilyInvites(
         }
     }
 
-    internal suspend fun hkdf(ikm: ByteArray, info: String): ByteArray = withContext(Dispatchers.Default) {
+    internal suspend fun hkdf(ikm: ByteArray, info: String): ByteArray {
+        var derived: ByteArray? = null
         try {
-            provider.get(HKDF).secretDerivation(
-                digest = SHA256,
-                outputSize = (KEY_SIZE * 8).bits,
-                salt = null, // ≡ PHP hash_hkdf(salt = "")
-                info = info.encodeToByteArray(),
-            ).deriveSecretToByteArray(ikm)
+            return withContext(Dispatchers.Default) {
+                try {
+                    provider.get(HKDF).secretDerivation(
+                        digest = SHA256,
+                        outputSize = (KEY_SIZE * 8).bits,
+                        salt = null, // ≡ PHP hash_hkdf(salt = "")
+                        info = info.encodeToByteArray(),
+                    ).deriveSecretToByteArray(ikm).also { derived = it }
+                } catch (e: Throwable) {
+                    throw CryptoException.KeyDerivationFailure(e)
+                }
+            }
         } catch (e: Throwable) {
-            throw CryptoException.KeyDerivationFailure(e)
+            derived?.fill(0) // withContext can drop a finished result when the caller was cancelled
+            throw e
         }
     }
 
@@ -312,6 +327,14 @@ class FamilyInvites(
                 EncodingUtils.decodeBase64(base64).takeIf { it.size == KEY_SIZE }
             } catch (_: Throwable) {
                 null
+            }
+
+        private fun isSealedData(base64: String): Boolean =
+            try {
+                SealedData.fromBase64(base64)
+                true
+            } catch (_: CryptoException) {
+                false
             }
 
         private fun invalidFrame(part: String) = CryptoException.InvalidCiphertextFormat("invitation QR: $part")
