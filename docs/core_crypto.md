@@ -159,9 +159,8 @@ yang memberi.
       di-commit: oleh commit sendiri, atau karena `my-key` menunjukkan versi itu (atau yang lebih baru) sudah
       tersimpan dengan key lain, yang kemudian dibuka.
     - Kalau app sudah mengunggah record tapi kandidatnya tidak ada di simpanan (mis. storage hilang), jangan
-      commit. Buang staging-nya lewat `DELETE …/rotation` kalau `rotation_id`-nya masih disimpan, atau
-      tunggu rotasi itu kedaluwarsa kalau tidak (lihat langkah 1 **Alur rotasi**), lalu mulai dari awal. Commit di atas staging
-      yang disegel ke kandidat lain akan menyegel sebagian data ke key yang tidak dipegang siapa pun.
+      commit. Biarkan rotasi itu kedaluwarsa atau minta admin membatalkannya (lihat **App tidak pernah abort otomatis**
+      di **Alur rotasi**), lalu mulai dari awal; staging lama ikut terbuang. Commit di atas staging yang disegel ke kandidat lain akan menyegel sebagian data ke key yang tidak dipegang siapa pun.
   - **`rotateWithNewSecret(current, session, userId, members, trust, currentSecretGeneration)`**: `rotate` yang sekaligus
     mengganti Family Secret Key dalam satu commit (`secret_change: true`, `encryption.md` §9.1 dan §9.2). Dipakai untuk
     menahan anggota yang sudah dikeluarkan, karena ia masih memegang Secret Key lama.
@@ -217,13 +216,15 @@ yang memberi.
   family dengan 423.
   1. `POST /family/{id}/rotation` untuk memulai. Simpan `data.id` bersama kandidat: itulah `rotation_id`, wajib di setiap
      unggahan dan commit (`400` tanpanya). Respons `409` saat memulai ulang tidak memuat id itu.
-     - **App hanya boleh abort sendiri rotasi yang id-nya ia simpan** dari respons mulai. `data.started_by` tidak cukup:
-       itu menunjukkan akunnya, bukan perangkat atau tab yang memulai. `DELETE …/rotation` juga tidak menerima id, jadi
-       yang dibatalkan adalah rotasi mana pun yang sedang berjalan.
-     - Id hilang (mis. respons mulai tidak sampai) dan memulai ulang dijawab `409`: jangan abort otomatis. Tunggu sampai
-       `data.expires_at`, lalu mulai lagi dengan kandidat yang sama; kalau masih `409` dengan `expires_at` yang baru,
-       rotasi itu memang sedang dikerjakan di tempat lain. Admin boleh membatalkannya lebih cepat, tetapi hanya lewat
-       konfirmasi eksplisit yang menyebut bahwa rotasi di perangkat lain bisa ikut batal.
+     - **App tidak pernah abort otomatis.** `DELETE …/rotation` tidak menerima id, jadi yang dibatalkan adalah rotasi mana
+       pun yang sedang berjalan. `rotation_id` yang tersimpan tidak membuktikan apa-apa: rotasinya bisa sudah kedaluwarsa
+       dan diganti rotasi dari perangkat lain. `data.started_by` juga hanya menunjukkan akunnya, bukan perangkatnya.
+     - Percobaan yang tidak bisa dilanjutkan cukup ditinggalkan: berhenti mengunggah dan tunggu `expires_at` lewat. Admin
+       boleh membatalkannya lebih cepat, tetapi hanya lewat konfirmasi eksplisit yang menyebut bahwa rotasi di perangkat
+       lain bisa ikut batal.
+     - Id hilang (mis. respons mulai tidak sampai) dan memulai ulang dijawab `409`: tunggu sampai `data.expires_at`, lalu
+       mulai lagi dengan kandidat yang sama. Kalau masih `409` dengan `expires_at` yang baru, rotasi itu memang sedang
+       dikerjakan di tempat lain.
   2. `rotate` untuk mendapat key kandidat (atau buka kandidat simpanan untuk versi yang sama), lalu simpan kandidat itu.
   3. Untuk setiap record di `GET …/rotation/records`, panggil `rekey`, atau `rekeyDisplayName` untuk `family_members`. Manifest memuat `families.name`,
      `family_members.display_name` (§9.4), `wallets.name`/`amount`, `transactions.amount`/`note`, dan
@@ -232,8 +233,8 @@ yang memberi.
   5. Kirim `POST …/rotation/commit` dengan `rotation_id`, `public_key`, `key_version`, dan `member_keys`. Family yang punya Secret Key
      juga mengirim `secret_wrapped_private_key`, `secret_kek`, dan `secret_generation` dari `secretWrap` kandidat,
      ditambah `secret_change: true` kalau kandidatnya dari `rotateWithNewSecret`.
-  - Satu record saja yang gagal diverifikasi menghentikan rotasi (`DELETE …/rotation`) sampai record itu disegel
-    ulang (§7.3). Setelah commit, semua data family yang masih hidup sudah tersegel ke key baru, jadi key lama tidak
+  - Satu record saja yang gagal diverifikasi menghentikan rotasi: jangan commit. Record itu baru bisa disegel ulang
+    (§7.3) setelah rotasinya kedaluwarsa atau dibatalkan admin, karena selama itu penulisan masih dijawab 423. Setelah commit, semua data family yang masih hidup sudah tersegel ke key baru, jadi key lama tidak
     diperlukan lagi.
 - **Family Secret Key** (`encryption.md` §9.2). Rahasia bersama berformat sama dengan Secret Key akun
   (`UangkuSecretKey.generate()`), ditampilkan di Family Kit. Anggota yang memegangnya membuka family key tanpa admin.

@@ -73,8 +73,9 @@ class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
  * `key.keyVersion` and [memberKeys] (none of it is secret). Reopen the candidate from your own wrap
  * (`memberKeys[0]`) with [FamilyKeyring.open], your own `signPublicKeyBase64` as the granter key. Keep the
  * saved candidate through aborts and expiries; drop it only once this version has committed (yours, or
- * another key that `my-key` then shows). If the saved candidate is lost after an upload, abort the rotation
- * (dropping its staging) instead of committing.
+ * another key that `my-key` then shows). If the saved candidate is lost after an upload, do not commit: let
+ * the rotation expire, or have the admin confirm cancelling it (an abort names no rotation, so it can hit another
+ * device's).
  *
  * To remove a member, revoke first, then rotate. With a saved candidate for this version, commit it
  * without the removed member's wrap and rotate again to the next version right away: their wrap of this
