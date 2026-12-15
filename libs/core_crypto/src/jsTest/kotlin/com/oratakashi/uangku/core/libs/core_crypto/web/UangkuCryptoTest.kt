@@ -428,7 +428,7 @@ class UangkuCryptoTest {
         assertEquals(userId, crypto.envelopeSigner(wrap.secretKek).await())
 
         val granted = crypto.selfGrantFamilyKey(
-            member, memberId, familyId, 1, 1, created.publicKeyBase64, wrap.secretWrappedPrivateKey, secretKey,
+            member, memberId, familyId, 1, 1, created.publicKeyBase64, wrap.secretWrappedPrivateKey, secretKey, null,
         ).await()
         assertEquals(member.publicKeyBase64, granted.ownMemberKey.recipientPublicKeyBase64)
         val reopened = crypto.openFamilyKey(
@@ -443,13 +443,13 @@ class UangkuCryptoTest {
         assertEquals(
             "INTEGRITY_CHECK_FAILURE",
             rejectionOf(
-                crypto.selfGrantFamilyKey(member, memberId, familyId, 1, 1, created.publicKeyBase64, wrap.secretWrappedPrivateKey, wrongSecret),
+                crypto.selfGrantFamilyKey(member, memberId, familyId, 1, 1, created.publicKeyBase64, wrap.secretWrappedPrivateKey, wrongSecret, null),
             ).code,
         )
         assertEquals(
             "KEY_MISMATCH",
             rejectionOf(
-                crypto.selfGrantFamilyKey(member, memberId, familyId, 1, 1, member.publicKeyBase64, wrap.secretWrappedPrivateKey, secretKey),
+                crypto.selfGrantFamilyKey(member, memberId, familyId, 1, 1, member.publicKeyBase64, wrap.secretWrappedPrivateKey, secretKey, null),
             ).code,
         )
 
@@ -459,7 +459,7 @@ class UangkuCryptoTest {
         val next = rotated.secretWrap ?: fail("a family with a Secret Key gets a secret wrap")
         assertEquals(2, next.keyVersion)
         crypto.selfGrantFamilyKey(
-            member, memberId, familyId, 2, 1, rotated.publicKeyBase64, next.secretWrappedPrivateKey, secretKey,
+            member, memberId, familyId, 2, 1, rotated.publicKeyBase64, next.secretWrappedPrivateKey, secretKey, null,
         ).await()
 
         // The Secret Key changed before the commit: the same candidate is resealed, from secret_kek alone.
@@ -472,7 +472,7 @@ class UangkuCryptoTest {
         assertEquals(2, resealed.keyVersion)
         assertEquals(2, resealed.secretGeneration)
         crypto.selfGrantFamilyKey(
-            member, memberId, familyId, 2, 2, rotated.publicKeyBase64, resealed.secretWrappedPrivateKey, newSecretKey,
+            member, memberId, familyId, 2, 2, rotated.publicKeyBase64, resealed.secretWrappedPrivateKey, newSecretKey, null,
         ).await()
         val typedOld = FamilySecretInput(2, changed.secretWrappedPrivateKey, null, emptyArray(), secretKey)
         assertEquals(
@@ -493,9 +493,68 @@ class UangkuCryptoTest {
     }
 
     @Test
+    fun a_rotation_replaces_the_secret_key_and_checks_who_signed_a_name() = runTest(timeout = timeout) {
+        val familyId = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+        val memberId = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"
+        val owner = crypto.prepareRegistration("owner", null, iterations).await().session
+        val member = crypto.prepareRegistration("member", null, iterations).await().session
+        val created = crypto.createFamilyKey(owner, userId, familyId).await()
+        val oldSecretKey = crypto.generateSecretKey().await()
+
+        val rotated = crypto.rotateFamilyKeyWithNewSecret(owner, userId, created.familyKey, emptyArray(), 1).await()
+        val newSecretKey = rotated.newSecretKey ?: fail("the new Secret Key is returned")
+        val wrap = rotated.secretWrap ?: fail("the new key is sealed under it")
+        assertEquals(2, wrap.keyVersion)
+        assertEquals(2, wrap.secretGeneration)
+        crypto.selfGrantFamilyKey(
+            member, memberId, familyId, 2, 2, rotated.publicKeyBase64, wrap.secretWrappedPrivateKey, newSecretKey, null,
+        ).await()
+        assertEquals(
+            "INTEGRITY_CHECK_FAILURE",
+            rejectionOf(
+                crypto.selfGrantFamilyKey(
+                    member, memberId, familyId, 2, 2, rotated.publicKeyBase64, wrap.secretWrappedPrivateKey, oldSecretKey, null,
+                ),
+            ).code,
+        )
+
+        val context = EnvelopeContextInput("family_members", memberId, "display_name", familyId, 1)
+        val next = EnvelopeContextInput("family_members", memberId, "display_name", familyId, 2)
+        val name = crypto.sealEnvelope(member, memberId, created.publicKeyBase64, context, "Ibu Sari").await()
+        val memberKeys = arrayOf(member.signPublicKeyBase64)
+        val ownerKeys = arrayOf(owner.signPublicKeyBase64)
+        assertEquals("Ibu Sari", crypto.openFamilyMemberName(created.familyKey, memberId, 1, name, arrayOf(userId), memberKeys).await())
+        // The member's own envelope is not a name for someone else's row, and the generic calls take no names.
+        assertEquals(null, crypto.openFamilyMemberName(created.familyKey, userId, 1, name, arrayOf(userId), memberKeys).await())
+        listOf(
+            crypto.openFamilyEnvelope(created.familyKey, name, context, member.signPublicKeyBase64),
+            crypto.resealFamilyEnvelope(owner, userId, created.familyKey, name, context, memberKeys, next),
+            crypto.rekeyFamilyEnvelope(owner, userId, created.familyKey, rotated.familyKey, name, context, memberKeys, next),
+        ).forEach { assertEquals("INVALID_ARGUMENT", rejectionOf(it).code) }
+
+        val moved = crypto.rekeyFamilyMemberName(
+            owner, userId, created.familyKey, rotated.familyKey, memberId, 1, name, arrayOf(userId), memberKeys,
+        ).await()
+        assertEquals("Ibu Sari", crypto.openFamilyMemberName(rotated.familyKey, memberId, 2, moved, arrayOf(userId), ownerKeys).await())
+
+        // Signed by the owner, who is no longer an admin: hidden, and blanked by the rotation.
+        val byOwner = crypto.sealEnvelope(owner, userId, created.publicKeyBase64, context, "Ibu Sari").await()
+        assertEquals(null, crypto.openFamilyMemberName(created.familyKey, memberId, 1, byOwner, emptyArray(), ownerKeys).await())
+        val blank = crypto.rekeyFamilyMemberName(
+            owner, userId, created.familyKey, rotated.familyKey, memberId, 1, byOwner, emptyArray(), ownerKeys,
+        ).await()
+        assertEquals(null, crypto.openFamilyMemberName(rotated.familyKey, memberId, 2, blank, arrayOf(userId), ownerKeys).await())
+    }
+
+    @Test
     fun family_invite_qr_carries_the_code_preview_and_secret() = runTest(timeout = timeout) {
         val secretKey = crypto.generateSecretKey().await()
-        val invite = crypto.createFamilyInvite("Keluarga", "Ayah", secretKey).await()
+        val owner = crypto.prepareRegistration("owner", null, iterations).await().session
+        val member = crypto.prepareRegistration("member", null, iterations).await().session
+        val familyId = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+        val memberId = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a"
+        val created = crypto.createFamilyKey(owner, userId, familyId).await()
+        val invite = crypto.createFamilyInvite("Keluarga", "Ayah", secretKey, created.familyKey).await()
         val now = 1_765_000_020.0 // the start of a 30-second step
         val code = crypto.familyInviteCode(invite, now).await()
         assertEquals(code, crypto.familyInviteCode(invite, now + 29.9).await())
@@ -508,6 +567,23 @@ class UangkuCryptoTest {
         assertEquals("Keluarga", preview.familyName)
         assertEquals("Ayah", preview.inviterName)
         assertEquals(secretKey, crypto.openFamilyInviteSecret(qr, invite.unsealKeyBase64).await())
+
+        // The joiner takes only the family key the QR named.
+        val wrap = crypto.sealFamilySecret(owner, userId, created.familyKey, secretKey, 1).await()
+        val fingerprint = qr.familyKeyFingerprint ?: fail("a QR with a secret names the family key")
+        crypto.selfGrantFamilyKey(
+            member, memberId, familyId, 1, 1, created.publicKeyBase64, wrap.secretWrappedPrivateKey, secretKey, fingerprint,
+        ).await()
+        val forged = crypto.createFamilyKey(owner, userId, familyId).await()
+        val forgedWrap = crypto.sealFamilySecret(owner, userId, forged.familyKey, secretKey, 1).await()
+        assertEquals(
+            "UNTRUSTED_KEY",
+            rejectionOf(
+                crypto.selfGrantFamilyKey(
+                    member, memberId, familyId, 1, 1, forged.publicKeyBase64, forgedWrap.secretWrappedPrivateKey, secretKey, fingerprint,
+                ),
+            ).code,
+        )
 
         assertEquals("1100ABCD", crypto.normalizeFamilyInviteCode(" il-o0 abcd "))
         assertEquals(null, crypto.normalizeFamilyInviteCode("ABCDEFGU"))

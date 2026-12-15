@@ -20,6 +20,7 @@ import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyMember
 import com.oratakashi.uangku.core.libs.core_crypto.family.FamilySecret
 import com.oratakashi.uangku.core.libs.core_crypto.family.FamilySecretWrap
 import com.oratakashi.uangku.core.libs.core_crypto.family.MemberKey
+import com.oratakashi.uangku.core.libs.core_crypto.family.RotatedFamilyKey
 import com.oratakashi.uangku.core.libs.core_crypto.family.SafetyNumberTrust
 import com.oratakashi.uangku.core.libs.core_crypto.identity.KeyFingerprint
 import com.oratakashi.uangku.core.libs.core_crypto.kdf.KdfParameters
@@ -347,13 +348,7 @@ class UangkuCrypto {
         val rotated = familyKeyring.rotate(
             current.core, session.core, userId, members.map { it.toCore() }, trustOf(members),
         )
-        RotatedFamilyKeyResult(
-            publicKeyBase64 = rotated.key.publicKeyBase64,
-            keyVersion = rotated.key.keyVersion.toInt(),
-            memberKeys = rotated.memberKeys.map { it.toResult() }.toTypedArray(),
-            familyKey = FamilyKey(rotated.key),
-            secretWrap = null,
-        )
+        rotated.toResult()
     }
 
     /**
@@ -377,16 +372,33 @@ class UangkuCrypto {
                 current.core, session.core, userId, members.map { it.toCore() }, trustOf(members),
                 familySecret, secret.currentSecretWrappedPrivateKey,
             )
-            RotatedFamilyKeyResult(
-                publicKeyBase64 = rotated.key.publicKeyBase64,
-                keyVersion = rotated.key.keyVersion.toInt(),
-                memberKeys = rotated.memberKeys.map { it.toResult() }.toTypedArray(),
-                familyKey = FamilyKey(rotated.key),
-                secretWrap = rotated.secretWrap?.toResult(),
-            )
+            rotated.toResult()
         } finally {
             familySecret.destroy()
         }
+    }
+
+    /**
+     * [rotateFamilyKey] that also replaces the Family Secret Key in the same commit (`secret_change: true`): use it
+     * after removing a member, who still holds the old one. The Secret Key is generated here and returned as
+     * [RotatedFamilyKeyResult.newSecretKey]; the new family key is never sealed under the old one.
+     * [currentSecretGeneration] is the family's `secret_generation` now (0 without a Secret Key).
+     *
+     * Not for a `key_version` with a saved candidate whose wraps were sent: commit that one first, then rotate to the
+     * next version with this. After `409` `secret_generation_changed`, seal the candidate again with
+     * [sealFamilySecret], its `newSecretKey` and the stored generation + 1.
+     */
+    fun rotateFamilyKeyWithNewSecret(
+        session: UnlockedSession,
+        userId: String,
+        current: FamilyKey,
+        members: Array<FamilyMemberInput>,
+        currentSecretGeneration: Int,
+    ): Promise<RotatedFamilyKeyResult> = launch {
+        ensureAlive(session.isDestroyed || current.isDestroyed)
+        familyKeyring.rotateWithNewSecret(
+            current.core, session.core, userId, members.map { it.toCore() }, trustOf(members), currentSecretGeneration.toLong(),
+        ).toResult()
     }
 
     /**
@@ -445,6 +457,10 @@ class UangkuCrypto {
      *
      * Rejects with `INTEGRITY_CHECK_FAILURE` for a wrong Secret Key (or a wrap of another family, version or
      * generation) and `KEY_MISMATCH` if [familyPublicKeyBase64] is not the key that opened.
+     *
+     * [expectedFamilyKeyFingerprint] is `familyKeyFingerprint` of the scanned QR; null only for a typed code. Rejects
+     * with `UNTRUSTED_KEY` (nothing opened) if the server's family key is another one: the family was rotated since, or
+     * the key is not the family's. Do not join again: scan a fresh QR and retry, or wait for an admin's `member-key`.
      */
     fun selfGrantFamilyKey(
         session: UnlockedSession,
@@ -455,12 +471,14 @@ class UangkuCrypto {
         familyPublicKeyBase64: String,
         secretWrappedPrivateKey: String,
         secretKey: String,
+        expectedFamilyKeyFingerprint: String?,
     ): Promise<SelfGrantedFamilyKeyResult> = launch {
         ensureAlive(session.isDestroyed)
         val secret = familyKeyring.deriveSecret(familyId, UangkuSecretKey.parse(secretKey), secretGeneration.toLong())
         try {
             val granted = familyKeyring.selfGrant(
                 familyId, keyVersion.toLong(), familyPublicKeyBase64, secretWrappedPrivateKey, secret, session.core, userId,
+                expectedFamilyKeyFingerprint,
             )
             SelfGrantedFamilyKeyResult(FamilyKey(granted.key), granted.ownMemberKey.toResult())
         } finally {
@@ -487,7 +505,8 @@ class UangkuCrypto {
 
     /**
      * [openEnvelope] for family data (family name, family wallets and their transactions): decrypts
-     * with [familyKey] after verifying the writer's [signerPublicKeyBase64] from the app's pins.
+     * with [familyKey] after verifying the writer's [signerPublicKeyBase64] from the app's pins. A member's
+     * `display_name` rejects with `INVALID_ARGUMENT`: use [openFamilyMemberName].
      */
     fun openFamilyEnvelope(
         familyKey: FamilyKey,
@@ -496,14 +515,17 @@ class UangkuCrypto {
         signerPublicKeyBase64: String,
     ): Promise<String> = launch {
         ensureAlive(familyKey.isDestroyed)
+        val core = context.toCore()
+        requireNotName(core)
         hybridEnvelope.open(
-            familyKey.core.privateKeyPem, HybridEnvelopeCodec.decode(envelopeJson), context.toCore(), signerPublicKeyBase64,
+            familyKey.core.privateKeyPem, HybridEnvelopeCodec.decode(envelopeJson), core, signerPublicKeyBase64,
         ).decodeToString()
     }
 
     /**
      * [resealEnvelope] for family data: opens with [familyKey] against the writer's retained keys,
-     * then seals to `familyKey.publicKeyBase64` for [newContext], signed by this [session] as [userId].
+     * then seals to `familyKey.publicKeyBase64` for [newContext], signed by this [session] as [userId]. Not for a
+     * `display_name` (`INVALID_ARGUMENT`): the member opens it with [openFamilyMemberName] and seals it again.
      */
     fun resealFamilyEnvelope(
         session: UnlockedSession,
@@ -515,10 +537,12 @@ class UangkuCrypto {
         newContext: EnvelopeContextInput,
     ): Promise<String> = launch {
         ensureAlive(session.isDestroyed || familyKey.isDestroyed)
+        val core = context.toCore()
+        requireNotName(core)
         val envelope = hybridEnvelope.reseal(
             familyKey.core.privateKeyPem,
             HybridEnvelopeCodec.decode(envelopeJson),
-            context.toCore(),
+            core,
             retainedSignerKeysBase64.toList(),
             familyKey.core.publicKeyBase64,
             newContext.toCore(),
@@ -535,7 +559,8 @@ class UangkuCrypto {
      *
      * Rejects with `SIGNATURE_INVALID` if the writer does not verify (nothing is re-signed: stop the
      * rotation), `INVALID_ENVELOPE_CONTEXT` if [newContext] is another record or does not move
-     * forward, and `INVALID_ARGUMENT` if [to] is not the next version of [from]'s family.
+     * forward, and `INVALID_ARGUMENT` if [to] is not the next version of [from]'s family or the record is a
+     * `family_members` one ([rekeyFamilyMemberName]).
      */
     fun rekeyFamilyEnvelope(
         session: UnlockedSession,
@@ -556,15 +581,69 @@ class UangkuCrypto {
     }
 
     /**
+     * A member's `display_name` (`docs/encryption.md` §9.4), or null when there is none to show: it is blank, or it was
+     * signed ([envelopeSigner]) by someone who is neither [memberId] nor in [adminIds], the family's current admins.
+     * [signerPublicKeysBase64] are the signer's `sign_public_key`s from the app's verified pins; rejects with
+     * `SIGNATURE_INVALID` if an allowed signer's keys do not verify it.
+     */
+    fun openFamilyMemberName(
+        familyKey: FamilyKey,
+        memberId: String,
+        revision: Int,
+        envelopeJson: String,
+        adminIds: Array<String>,
+        signerPublicKeysBase64: Array<String>,
+    ): Promise<String?> = launch {
+        ensureAlive(familyKey.isDestroyed)
+        familyKeyring.openDisplayName(
+            familyKey.core, memberId, revision.toLong(), HybridEnvelopeCodec.decode(envelopeJson), adminIds.toList(),
+            signerPublicKeysBase64.toList(),
+        )
+    }
+
+    /**
+     * [rekeyFamilyEnvelope] for a `family_members` record of the manifest ([memberId] = `record_id`, [revision] =
+     * `revision`); resolves the envelope for [revision] + 1. A name signed by someone who is neither the member nor in
+     * [adminIds] is replaced by an empty one instead of stopping the rotation. Rejects with `SIGNATURE_INVALID` if an
+     * allowed signer's [writerSignKeysBase64] do not verify it.
+     */
+    fun rekeyFamilyMemberName(
+        session: UnlockedSession,
+        userId: String,
+        from: FamilyKey,
+        to: FamilyKey,
+        memberId: String,
+        revision: Int,
+        envelopeJson: String,
+        adminIds: Array<String>,
+        writerSignKeysBase64: Array<String>,
+    ): Promise<String> = launch {
+        ensureAlive(session.isDestroyed || from.isDestroyed || to.isDestroyed)
+        val envelope = familyKeyring.rekeyDisplayName(
+            from.core, to.core, memberId, revision.toLong(), HybridEnvelopeCodec.decode(envelopeJson), adminIds.toList(),
+            writerSignKeysBase64.toList(), session.core, userId,
+        )
+        HybridEnvelopeCodec.encode(envelope)
+    }
+
+    /**
      * A time-based family invitation (`docs/encryption.md` §9.3). Send `POST /family/{id}/invite` with
      * `{ id, totp_seed: totpSeedBase64, unseal_key: unsealKeyBase64, sealed_preview: sealedPreview }`, then show
      * [familyInviteQrFrame] as a QR and [familyInviteCode] as text, rebuilt every 30 seconds. [familySecretKey]
-     * (`UANGKU-…`) is sealed into the QR for the member who joins; pass null for a family without one.
+     * (`UANGKU-…`) is sealed into the QR for the member who joins; pass null for a family without one. The QR also
+     * names [familyKey], the open family key, so the joiner refuses any other one.
      */
-    fun createFamilyInvite(familyName: String, inviterName: String, familySecretKey: String?): Promise<FamilyInvite> =
-        launch {
-            FamilyInvite(familyInvites.create(familyName, inviterName, familySecretKey?.let(UangkuSecretKey::parse)))
-        }
+    fun createFamilyInvite(
+        familyName: String,
+        inviterName: String,
+        familySecretKey: String?,
+        familyKey: FamilyKey,
+    ): Promise<FamilyInvite> = launch {
+        ensureAlive(familyKey.isDestroyed)
+        FamilyInvite(
+            familyInvites.create(familyName, inviterName, familySecretKey?.let(UangkuSecretKey::parse), familyKey.core),
+        )
+    }
 
     /** The 8-character code at [epochSeconds] (Unix seconds, e.g. `Date.now() / 1000`). */
     fun familyInviteCode(invite: FamilyInvite, epochSeconds: Double): Promise<String> = launch {
@@ -572,7 +651,7 @@ class UangkuCrypto {
         familyInvites.code(invite.core, epochSeconds.toLong())
     }
 
-    /** The QR payload at [epochSeconds] (JSON text): id, current code, preview key and the sealed Secret Key. */
+    /** The QR payload at [epochSeconds] (JSON text): id, current code, preview key, the sealed Secret Key and the family key's fingerprint. */
     fun familyInviteQrFrame(invite: FamilyInvite, epochSeconds: Double): Promise<String> = launch {
         ensureAlive(invite.isDestroyed)
         familyInvites.qrFrame(invite.core, epochSeconds.toLong())
@@ -595,7 +674,7 @@ class UangkuCrypto {
 
     /**
      * After the join, opens the Family Secret Key in [qr] with the `unseal_key` the join returned; then
-     * [selfGrantFamilyKey]. Rejects with `INVALID_ARGUMENT` if the QR carries none (type it instead).
+     * [selfGrantFamilyKey] with `qr.familyKeyFingerprint`. Rejects with `INVALID_ARGUMENT` if the QR carries none (type it instead).
      */
     fun openFamilyInviteSecret(qr: FamilyInviteQr, unsealKeyBase64: String): Promise<String> = launch {
         ensureAlive(qr.isDestroyed)
@@ -609,6 +688,18 @@ class UangkuCrypto {
 
     private fun trustOf(members: Array<FamilyMemberInput>) = SafetyNumberTrust(
         members.mapNotNull { member -> member.verifiedSafetyNumber?.let { member.userId to it } }.toMap(),
+    )
+
+    private fun requireNotName(context: EnvelopeContext) =
+        require(!FamilyKeyring.isDisplayName(context)) { "Use openFamilyMemberName or rekeyFamilyMemberName for a display_name" }
+
+    private fun RotatedFamilyKey.toResult() = RotatedFamilyKeyResult(
+        publicKeyBase64 = key.publicKeyBase64,
+        keyVersion = key.keyVersion.toInt(),
+        memberKeys = memberKeys.map { it.toResult() }.toTypedArray(),
+        familyKey = FamilyKey(key),
+        secretWrap = secretWrap?.toResult(),
+        newSecretKey = newSecretKey?.formatted,
     )
 
     private fun MemberKey.toResult() =

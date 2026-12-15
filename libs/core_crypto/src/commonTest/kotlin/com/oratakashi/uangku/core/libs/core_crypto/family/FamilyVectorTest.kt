@@ -56,23 +56,25 @@ class FamilyVectorTest {
 
         val granted = keyring.selfGrant(
             FamilyVectors.FSK_FAMILY, FamilyVectors.FSK_KEY_VERSION, FamilyVectors.fskPublicKeyBase64,
-            FamilyVectors.fskWrap, secret, member, memberId,
+            FamilyVectors.fskWrap, secret, member, memberId, null,
         )
         val der = Pkcs8Pem.toDer(granted.key.privateKeyPem.copyBytes())
         val digest = CryptographyProvider.Default.get(SHA256).hasher().hash(der)
         assertEquals(FamilyVectors.FSK_DER_SHA256, EncodingUtils.encodeHex(digest))
 
+        assertEquals(FamilyVectors.FSK_PUBLIC_KEY_FINGERPRINT, FamilyKeyFingerprint.of(FamilyVectors.fskPublicKeyBase64))
+
         // Bound to its key version and generation.
         assertFailsWith<CryptoException.IntegrityCheckFailure> {
             keyring.selfGrant(
                 FamilyVectors.FSK_FAMILY, FamilyVectors.FSK_KEY_VERSION + 1, FamilyVectors.fskPublicKeyBase64,
-                FamilyVectors.fskWrap, secret, member, memberId,
+                FamilyVectors.fskWrap, secret, member, memberId, null,
             )
         }
         assertFailsWith<CryptoException.IntegrityCheckFailure> {
             keyring.selfGrant(
                 FamilyVectors.FSK_FAMILY, FamilyVectors.FSK_KEY_VERSION, FamilyVectors.fskPublicKeyBase64, FamilyVectors.fskWrap,
-                keyring.deriveSecret(FamilyVectors.FSK_FAMILY, secretKey, FamilyVectors.FSK_GENERATION - 1), member, memberId,
+                keyring.deriveSecret(FamilyVectors.FSK_FAMILY, secretKey, FamilyVectors.FSK_GENERATION - 1), member, memberId, null,
             )
         }
     }
@@ -96,7 +98,7 @@ class FamilyVectorTest {
 
         val invitation = invites.create(
             FamilyVectors.INVITE_ID, inviteSecret.copyOf(), EncodingUtils.decodeHex(FamilyVectors.INVITE_UNSEAL_HEX),
-            "{}", secretKey,
+            "{}", secretKey, FamilyVectors.FSK_PUBLIC_KEY_FINGERPRINT,
         )
         assertEquals(FamilyVectors.INVITE_SEED_HEX, EncodingUtils.encodeHex(EncodingUtils.decodeBase64(invitation.totpSeedBase64)))
         for (case in FamilyVectors.codes) {

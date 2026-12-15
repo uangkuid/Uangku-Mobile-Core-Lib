@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.seconds
@@ -60,7 +61,7 @@ class FamilySecretTest {
         // The member typed or scanned the Secret Key: no admin involved.
         val granted = keyring.selfGrant(
             familyId, 1, created.key.publicKeyBase64, wrap.secretWrappedPrivateKey,
-            keyring.deriveSecret(familyId, UangkuSecretKey.parse(secretKey.formatted), 1), member, memberId,
+            keyring.deriveSecret(familyId, UangkuSecretKey.parse(secretKey.formatted), 1), member, memberId, null,
         )
         assertContentEquals(der(created.key), der(granted.key))
         assertEquals(memberId, granted.ownMemberKey.userId)
@@ -86,7 +87,7 @@ class FamilySecretTest {
         val wrapped = wrap.secretWrappedPrivateKey
 
         suspend fun selfGrant(secret: FamilySecret, keyVersion: Long = 1, key: String = publicKey, family: String = familyId) =
-            keyring.selfGrant(family, keyVersion, key, wrapped, secret, owner, ownerId)
+            keyring.selfGrant(family, keyVersion, key, wrapped, secret, owner, ownerId, null)
 
         assertFailsWith<CryptoException.IntegrityCheckFailure> {
             selfGrant(keyring.deriveSecret(familyId, UangkuSecretKey.generate(), 2))
@@ -128,7 +129,7 @@ class FamilySecretTest {
         // The same Secret Key opens version 2, and its secret_kek is sealed to version 2.
         val granted = keyring.selfGrant(
             familyId, 2, rotated.key.publicKeyBase64, next.secretWrappedPrivateKey,
-            keyring.deriveSecret(familyId, secretKey, 1), member, memberId,
+            keyring.deriveSecret(familyId, secretKey, 1), member, memberId, null,
         )
         assertContentEquals(der(rotated.key), der(granted.key))
         keyring.openSecret(rotated.key, next.secretKek, 1, listOf(owner.signPublicKeyBase64))
@@ -218,9 +219,96 @@ class FamilySecretTest {
         assertEquals(2L, wrap.secretGeneration)
         val granted = keyring.selfGrant(
             familyId, 2, candidate.publicKeyBase64, wrap.secretWrappedPrivateKey,
-            keyring.deriveSecret(familyId, newSecret, 2), member, memberId,
+            keyring.deriveSecret(familyId, newSecret, 2), member, memberId, null,
         )
         assertContentEquals(der(candidate), der(granted.key))
+    }
+
+    @Test
+    fun a_rotation_with_a_new_secret_shuts_the_old_one_out() = runTest(timeout = timeout) {
+        val owner = session()
+        val member = session()
+        val created = keyring.create(familyId, owner, ownerId)
+        val oldSecret = UangkuSecretKey.generate()
+        val old = keyring.sealSecret(created.key, keyring.deriveSecret(familyId, oldSecret, 1), owner, ownerId)
+        val signers = listOf(owner.signPublicKeyBase64)
+
+        val kept = FamilyMember(memberId, member.publicKeyBase64, member.signPublicKeyBase64)
+        val trust = SafetyNumberTrust(mapOf(memberId to kept.fingerprint().safetyNumber))
+        val rotated = keyring.rotateWithNewSecret(created.key, owner, ownerId, listOf(kept), trust, 1)
+        val newSecret = assertNotNull(rotated.newSecretKey)
+        val wrap = assertNotNull(rotated.secretWrap)
+        assertNotEquals(oldSecret, newSecret)
+        assertEquals(2L, wrap.keyVersion)
+        assertEquals(2L, wrap.secretGeneration)
+        assertEquals(listOf(ownerId, memberId), rotated.memberKeys.map { it.userId })
+
+        suspend fun selfGrant(secret: FamilySecret) = keyring.selfGrant(
+            familyId, 2, rotated.key.publicKeyBase64, wrap.secretWrappedPrivateKey, secret, member, memberId, null,
+        )
+        assertContentEquals(der(rotated.key), der(selfGrant(keyring.deriveSecret(familyId, newSecret, 2)).key))
+        // What a removed member holds: the old Secret Key (under either generation) and the old family key.
+        for (generation in 1L..2L) {
+            assertFailsWith<CryptoException.IntegrityCheckFailure> { selfGrant(keyring.deriveSecret(familyId, oldSecret, generation)) }
+        }
+        assertFailsWith<CryptoException> { keyring.openSecret(created.key, wrap.secretKek, 2, signers) }
+        keyring.openSecret(rotated.key, wrap.secretKek, 2, signers)
+
+        // 409 secret_generation_changed: the same candidate under its own new secret, for the generation after.
+        val resealed = keyring.sealSecret(rotated.key, keyring.deriveSecret(familyId, newSecret, 3), owner, ownerId)
+        assertEquals(3L, resealed.secretGeneration)
+        keyring.openSecret(rotated.key, resealed.secretKek, 3, signers)
+
+        // Carrying the secret over never reports a new one.
+        val carried = keyring.rotate(
+            created.key, owner, ownerId, emptyList(), SafetyNumberTrust(emptyMap()), keyring.deriveSecret(familyId, oldSecret, 1),
+            old.secretWrappedPrivateKey,
+        )
+        assertNull(carried.newSecretKey)
+    }
+
+    @Test
+    fun a_new_secret_can_be_the_first_and_keeps_the_rotation_checks() = runTest(timeout = timeout) {
+        val owner = session()
+        val stranger = session()
+        val created = keyring.create(familyId, owner, ownerId)
+        val trust = SafetyNumberTrust(emptyMap())
+
+        val first = keyring.rotateWithNewSecret(created.key, owner, ownerId, emptyList(), trust, 0)
+        assertEquals(1L, assertNotNull(first.secretWrap).secretGeneration)
+
+        assertFailsWith<CryptoException.InvalidEnvelopeContext> {
+            keyring.rotateWithNewSecret(created.key, owner, ownerId, emptyList(), trust, -1)
+        }
+        val unverified = FamilyMember(memberId, stranger.publicKeyBase64, stranger.signPublicKeyBase64)
+        assertFailsWith<CryptoException.UntrustedKey> {
+            keyring.rotateWithNewSecret(created.key, owner, ownerId, listOf(unverified), trust, 0)
+        }
+        created.key.destroy()
+        assertFailsWith<IllegalArgumentException> { keyring.rotateWithNewSecret(created.key, owner, ownerId, emptyList(), trust, 0) }
+    }
+
+    @Test
+    fun a_self_grant_takes_only_the_family_key_the_qr_named() = runTest(timeout = timeout) {
+        val owner = session()
+        val member = session()
+        val created = keyring.create(familyId, owner, ownerId)
+        val secretKey = UangkuSecretKey.generate()
+        val invites = FamilyInvites()
+        val qr = invites.parseQrFrame(invites.qrFrame(invites.create("Keluarga", "Ayah", secretKey, created.key), 0))
+        val secret = keyring.deriveSecret(familyId, secretKey, 1)
+        suspend fun selfGrant(key: FamilyKey, fingerprint: String?) = keyring.selfGrant(
+            familyId, 1, key.publicKeyBase64, keyring.sealSecret(key, secret, owner, ownerId).secretWrappedPrivateKey, secret,
+            member, memberId, fingerprint,
+        )
+
+        assertContentEquals(der(created.key), der(selfGrant(created.key, qr.familyKeyFingerprint).key))
+
+        // Someone with the Secret Key and the server makes up a whole family key: everything else about it checks out.
+        val forged = keyring.create(familyId, owner, ownerId).key
+        selfGrant(forged, null)
+        assertFailsWith<CryptoException.UntrustedKey> { selfGrant(forged, qr.familyKeyFingerprint) }
+        assertFailsWith<CryptoException.InvalidCiphertextFormat> { selfGrant(created.key, "not a fingerprint") }
     }
 
     @Test

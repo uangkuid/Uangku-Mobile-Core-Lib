@@ -6,6 +6,7 @@ import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.RsaOaepCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.AesGcmCipher
 import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.EnvelopeContext
+import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelope
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelopeCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
 import com.oratakashi.uangku.core.libs.core_crypto.identity.KeyFingerprint
@@ -17,6 +18,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
@@ -278,8 +280,63 @@ class FamilyKeyringTest {
         // A manifest record of table family_members, moved to the next key for display_name_revision + 1.
         val next = keyring.rotate(current, owner, ownerId, emptyList(), SafetyNumberTrust(emptyMap())).key
         val moved = FamilyKeyring.displayNameContext(familyId, memberId, 2)
-        val rekeyed = keyring.rekey(current, next, written, named, listOf(member.signPublicKeyBase64), moved, owner, ownerId)
+        val rekeyed = keyring.rekeyDisplayName(
+            current, next, memberId, 1, written, listOf(ownerId), listOf(member.signPublicKeyBase64), owner, ownerId,
+        )
         assertEquals(ownerId, rekeyed.signerId)
         assertEquals("Ibu Sari", envelope.open(next.privateKeyPem, rekeyed, moved, owner.signPublicKeyBase64).decodeToString())
+        // The plain rekey checks no signer role, so it does not take names.
+        assertFailsWith<IllegalArgumentException> {
+            keyring.rekey(current, next, written, named, listOf(member.signPublicKeyBase64), moved, owner, ownerId)
+        }
+    }
+
+    @Test
+    fun a_display_name_counts_only_from_the_member_or_a_current_admin() = runTest(timeout = timeout) {
+        val owner = session()
+        val member = session()
+        val third = session()
+        val key = keyring.create(familyId, owner, ownerId).key
+        val context = FamilyKeyring.displayNameContext(familyId, memberId, 3)
+        suspend fun named(by: UnlockedSession, kid: String, name: String = "Ibu Sari") =
+            envelope.seal(key.publicKeyBase64, context, by.signer(kid), name.encodeToByteArray())
+        suspend fun read(name: HybridEnvelope, signer: UnlockedSession, admins: List<String> = listOf(ownerId), revision: Long = 3) =
+            keyring.openDisplayName(key, memberId, revision, name, admins, listOf(signer.signPublicKeyBase64))
+
+        assertEquals("Ibu Sari", read(named(member, memberId), member))
+        assertEquals("Ibu Sari", read(named(owner, ownerId), owner))
+        // Another member, although their signature verifies, and an admin who has been demoted.
+        assertNull(read(named(third, thirdId), third))
+        assertNull(read(named(owner, ownerId), owner, admins = emptyList()))
+        assertNull(read(named(member, memberId, " "), member))
+        assertNull(read(named(member, memberId, ""), member))
+        // Claiming an allowed kid does not help without that signer's key; nor does an older revision's name.
+        assertFailsWith<CryptoException.SignatureInvalid> { read(named(third, memberId), member) }
+        assertFailsWith<CryptoException.SignatureInvalid> { read(named(member, memberId), member, revision = 4) }
+    }
+
+    @Test
+    fun a_rotation_blanks_a_name_it_may_not_vouch_for_and_goes_on() = runTest(timeout = timeout) {
+        val owner = session()
+        val demoted = session()
+        val current = keyring.create(familyId, owner, ownerId).key
+        val next = keyring.rotate(current, owner, ownerId, emptyList(), SafetyNumberTrust(emptyMap())).key
+        val context = FamilyKeyring.displayNameContext(familyId, memberId, 1)
+        val written = envelope.seal(current.publicKeyBase64, context, demoted.signer(thirdId), "Palsu".encodeToByteArray())
+        suspend fun rekey(admins: List<String>, signer: UnlockedSession, to: FamilyKey = next) = keyring.rekeyDisplayName(
+            current, to, memberId, 1, written, admins, listOf(signer.signPublicKeyBase64), owner, ownerId,
+        )
+
+        val blank = rekey(listOf(ownerId), demoted)
+        assertEquals(ownerId, blank.signerId)
+        val moved = FamilyKeyring.displayNameContext(familyId, memberId, 2)
+        assertEquals(0, envelope.open(next.privateKeyPem, blank, moved, owner.signPublicKeyBase64).size)
+        assertNull(keyring.openDisplayName(next, memberId, 2, blank, listOf(ownerId), listOf(owner.signPublicKeyBase64)))
+
+        // While still an admin the name is kept, and a signature that does not verify stops the rotation.
+        val kept = rekey(listOf(ownerId, thirdId), demoted)
+        assertEquals("Palsu", keyring.openDisplayName(next, memberId, 2, kept, listOf(ownerId), listOf(owner.signPublicKeyBase64)))
+        assertFailsWith<CryptoException.SignatureInvalid> { rekey(listOf(ownerId, thirdId), owner) }
+        assertFailsWith<IllegalArgumentException> { rekey(listOf(ownerId), demoted, to = current) }
     }
 }

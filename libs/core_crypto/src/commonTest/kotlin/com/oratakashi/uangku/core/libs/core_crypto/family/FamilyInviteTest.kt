@@ -2,7 +2,9 @@ package com.oratakashi.uangku.core.libs.core_crypto.family
 
 import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
 import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
+import com.oratakashi.uangku.core.libs.core_crypto.key.SecretBytes
 import com.oratakashi.uangku.core.libs.core_crypto.key.UangkuSecretKey
+import com.oratakashi.uangku.core.libs.core_crypto.support.FamilyVectors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -19,6 +21,10 @@ import kotlin.test.assertTrue
 class FamilyInviteTest {
 
     private val invites = FamilyInvites()
+
+    private val familyKey = FamilyKey(
+        FamilyVectors.FSK_FAMILY, FamilyVectors.FSK_KEY_VERSION, FamilyVectors.fskPublicKeyBase64, SecretBytes.wrap(ByteArray(32)),
+    )
 
     /**
      * RFC 6238 Appendix B (SHA-256, 8 digits), as `FamilyInviteTotpTest` in the backend checks it: the code keeps
@@ -51,7 +57,7 @@ class FamilyInviteTest {
     @Test
     fun the_qr_carries_what_opens_the_preview_and_after_the_join_the_secret() = runTest {
         val secretKey = UangkuSecretKey.generate()
-        val invitation = invites.create("Keluarga \"Budi\"", "Ayah", secretKey)
+        val invitation = invites.create("Keluarga \"Budi\"", "Ayah", secretKey, familyKey)
         assertTrue(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").matches(invitation.id))
         assertEquals(32, EncodingUtils.decodeBase64(invitation.totpSeedBase64).size)
         assertEquals(32, EncodingUtils.decodeBase64(invitation.unsealKeyBase64).size)
@@ -73,7 +79,7 @@ class FamilyInviteTest {
             invites.openSecret(qr, EncodingUtils.encodeBase64(ByteArray(32)))
         }
         // A preview of another invitation does not open under this QR.
-        val other = invites.create("Lain", "Ibu", null)
+        val other = invites.create("Lain", "Ibu", null, familyKey)
         assertFailsWith<CryptoException.IntegrityCheckFailure> { invites.openPreview(qr, other.sealedPreview) }
         invitation.destroy()
         assertTrue(invitation.isDestroyed)
@@ -81,7 +87,7 @@ class FamilyInviteTest {
 
     @Test
     fun a_code_lasts_one_step() = runTest {
-        val invitation = invites.create("Keluarga", "Ayah", null)
+        val invitation = invites.create("Keluarga", "Ayah", null, familyKey)
         val start = 1_765_000_020L
         assertEquals(invites.code(invitation, start), invites.code(invitation, start + 29))
         assertNotEquals(invites.code(invitation, start), invites.code(invitation, start + 30))
@@ -90,7 +96,7 @@ class FamilyInviteTest {
 
     @Test
     fun a_family_without_a_secret_key_sends_no_sealed_secret() = runTest {
-        val invitation = invites.create("Keluarga", "Ayah", null)
+        val invitation = invites.create("Keluarga", "Ayah", null, familyKey)
         assertNull(invitation.sealedSecret)
         val qr = invites.parseQrFrame(invites.qrFrame(invitation, 0))
         assertNull(qr.sealedSecret)
@@ -117,7 +123,7 @@ class FamilyInviteTest {
     fun a_malformed_sealed_secret_is_refused_at_the_scan() = runTest {
         val key = EncodingUtils.encodeBase64(ByteArray(32))
         fun frame(sealedSecret: String) =
-            """{"type":"uangku-invite-v1","id":"$ID","code":"ABCD1234","preview_key":"$key","sealed_secret":$sealedSecret}"""
+            """{"type":"uangku-invite-v1","id":"$ID","code":"ABCD1234","preview_key":"$key","sealed_secret":$sealedSecret,"family_key":"$key"}"""
         fun container(size: Int, version: Byte = 2) =
             "\"" + EncodingUtils.encodeBase64(ByteArray(size).also { it[0] = version }) + "\""
 
@@ -130,11 +136,43 @@ class FamilyInviteTest {
     }
 
     @Test
+    fun the_qr_names_the_family_key() = runTest {
+        val invitation = invites.create("Keluarga", "Ayah", UangkuSecretKey.generate(), familyKey)
+        assertEquals(FamilyVectors.FSK_PUBLIC_KEY_FINGERPRINT, invitation.familyKeyFingerprint)
+        val qr = invites.parseQrFrame(invites.qrFrame(invitation, 0))
+        assertEquals(FamilyVectors.FSK_PUBLIC_KEY_FINGERPRINT, qr.familyKeyFingerprint)
+        // Other line breaks in the PEM are the same key.
+        val rewrapped = EncodingUtils.decodeBase64(familyKey.publicKeyBase64).decodeToString().trim().replace("\n", "\r\n")
+        assertEquals(
+            FamilyVectors.FSK_PUBLIC_KEY_FINGERPRINT,
+            FamilyKeyFingerprint.of(EncodingUtils.encodeBase64(rewrapped.encodeToByteArray())),
+        )
+
+        val closed = FamilyKey(familyKey.familyId, 2, familyKey.publicKeyBase64, SecretBytes.wrap(ByteArray(32))).also { it.destroy() }
+        assertFailsWith<IllegalArgumentException> { invites.create("Keluarga", "Ayah", null, closed) }
+    }
+
+    @Test
+    fun a_secret_without_a_valid_family_key_is_refused_at_the_scan() = runTest {
+        val frame = invites.qrFrame(invites.create("Keluarga", "Ayah", UangkuSecretKey.generate(), familyKey), 0)
+        val field = "\"family_key\":\"${FamilyVectors.FSK_PUBLIC_KEY_FINGERPRINT}\""
+        assertTrue(frame.contains(field))
+
+        val short = EncodingUtils.encodeBase64(ByteArray(31))
+        for (bad in listOf(
+            frame.replace(",$field", ""), frame.replace(field, "\"family_key\":\"\""), frame.replace(field, "\"family_key\":null"),
+            frame.replace(field, "\"family_key\":\"$short\""), frame.replace(field, "\"family_key\":\"not base64!\""),
+        )) {
+            assertFailsWith<CryptoException.InvalidCiphertextFormat>(bad) { invites.parseQrFrame(bad) }
+        }
+    }
+
+    @Test
     fun create_wipes_its_secrets_when_it_fails_or_is_cancelled() = runTest {
         val inviteSecret = ByteArray(32) { 1 }
         val unsealKey = ByteArray(32) { 2 }
         assertFailsWith<CryptoException.InvalidEnvelopeContext> {
-            invites.create("not-a-uuid", inviteSecret, unsealKey, "{}", null)
+            invites.create("not-a-uuid", inviteSecret, unsealKey, "{}", null, FamilyVectors.FSK_PUBLIC_KEY_FINGERPRINT)
         }
         assertTrue(inviteSecret.all { it == 0.toByte() })
         assertTrue(unsealKey.all { it == 0.toByte() })
@@ -145,7 +183,7 @@ class FamilyInviteTest {
         launch {
             cancel()
             try {
-                invites.create(ID, cancelledSecret, cancelledKey, "{}", null)
+                invites.create(ID, cancelledSecret, cancelledKey, "{}", null, FamilyVectors.FSK_PUBLIC_KEY_FINGERPRINT)
             } catch (e: Throwable) {
                 failure = e
             }
@@ -156,14 +194,14 @@ class FamilyInviteTest {
 
         val usedSecret = ByteArray(32) { 1 }
         val keptKey = ByteArray(32) { 2 }
-        val invitation = invites.create(ID, usedSecret, keptKey, "{}", null)
+        val invitation = invites.create(ID, usedSecret, keptKey, "{}", null, FamilyVectors.FSK_PUBLIC_KEY_FINGERPRINT)
         assertTrue(usedSecret.all { it == 0.toByte() })
         assertEquals(EncodingUtils.encodeBase64(ByteArray(32) { 2 }), invitation.unsealKeyBase64)
     }
 
     @Test
     fun a_time_before_the_epoch_is_refused() = runTest {
-        val invitation = invites.create("Keluarga", "Ayah", null)
+        val invitation = invites.create("Keluarga", "Ayah", null, familyKey)
         assertFailsWith<IllegalArgumentException> { invites.code(invitation, -1) }
         assertFailsWith<IllegalArgumentException> { invites.qrFrame(invitation, -1) }
     }

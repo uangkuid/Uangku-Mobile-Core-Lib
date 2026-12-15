@@ -30,6 +30,7 @@ import kotlinx.serialization.json.put
  * server. [destroy] it when the invitation is done.
  *
  * @property sealedSecret the Family Secret Key sealed under the unseal key, or null when the family has none.
+ * @property familyKeyFingerprint base64 SHA-256 of the family public key (SPKI DER), for the QR only.
  * @since 14 December 2026
  */
 class FamilyInvitation internal constructor(
@@ -39,6 +40,7 @@ class FamilyInvitation internal constructor(
     internal val unsealKey: SecretBytes,
     val sealedPreview: String,
     val sealedSecret: String?,
+    val familyKeyFingerprint: String,
 ) {
     /** Send as `totp_seed`. */
     val totpSeedBase64: String get() = EncodingUtils.encodeBase64(totpSeed.copyBytes())
@@ -60,12 +62,16 @@ class FamilyInvitation internal constructor(
  * What a scanned invitation QR carries ([FamilyInvites.parseQrFrame]): join with `{ invitation_id: id, code }`,
  * fetch `GET /family/invite/{id}/preview` and open it with [previewKey] ([FamilyInvites.openPreview]); after the
  * join, open [sealedSecret] with the `unseal_key` the join returns ([FamilyInvites.openSecret]).
+ *
+ * @property familyKeyFingerprint the family key the inviter holds: pass it to [FamilyKeyring.selfGrant]. Always set
+ *   when [sealedSecret] is.
  */
 class FamilyInviteQr internal constructor(
     val id: String,
     val code: String,
     internal val previewKey: SecretBytes,
     val sealedSecret: String?,
+    val familyKeyFingerprint: String? = null,
 ) {
     /** Zeroizes the preview key. Idempotent. */
     fun destroy() = previewKey.destroy()
@@ -83,6 +89,7 @@ class FamilyInvitePreview(val familyName: String, val inviterName: String)
  * K_p            = HKDF-SHA256(invite_secret, salt ∅, "uangku-invite-preview-v1", 32)
  * sealed_preview = SealedData(K_p, {"family","inviter"}, AAD "uangku-invite-v1|preview|<id>")
  * sealed_secret  = SealedData(K_q, Family Secret Key,  AAD "uangku-invite-v1|secret|<id>")
+ * family_key     = base64(SHA-256(family public_key as SPKI DER))
  * code(step)     = 8 Crockford base32 chars of 5 bytes of HMAC-SHA256(totp_seed, step as 8-byte BE)
  *                  at offset (last byte & 0x0f); step = floor(unix / 30)
  * ```
@@ -97,13 +104,26 @@ class FamilyInvites(
     /**
      * A new invitation: a random lowercase UUID v4 id, `invite_secret` and unseal key (`K_q`). [familyName] and
      * [inviterName] are sealed as the preview; [familySecretKey], when the family has one, is sealed for the QR.
+     * The QR also names [familyKey], the family key this device opened, so a joiner refuses any other one.
+     *
+     * @throws IllegalArgumentException if [familyKey] is destroyed.
      */
-    suspend fun create(familyName: String, inviterName: String, familySecretKey: UangkuSecretKey?): FamilyInvitation {
+    suspend fun create(
+        familyName: String,
+        inviterName: String,
+        familySecretKey: UangkuSecretKey?,
+        familyKey: FamilyKey,
+    ): FamilyInvitation {
+        require(!familyKey.isDestroyed) { "The family key has been destroyed" }
+        val fingerprint = FamilyKeyFingerprint.of(familyKey.publicKeyBase64)
         val preview = buildJsonObject {
             put(PREVIEW_FAMILY, familyName)
             put(PREVIEW_INVITER, inviterName)
         }.toString()
-        return create(randomUuidV4(), CryptographyRandom.nextBytes(KEY_SIZE), CryptographyRandom.nextBytes(KEY_SIZE), preview, familySecretKey)
+        return create(
+            randomUuidV4(), CryptographyRandom.nextBytes(KEY_SIZE), CryptographyRandom.nextBytes(KEY_SIZE), preview,
+            familySecretKey, fingerprint,
+        )
     }
 
     /** [create] from fixed inputs, for the cross vectors. Takes ownership of [inviteSecret] and [unsealKey], also when it fails. */
@@ -113,6 +133,7 @@ class FamilyInvites(
         unsealKey: ByteArray,
         previewJson: String,
         familySecretKey: UangkuSecretKey?,
+        familyKeyFingerprint: String,
     ): FamilyInvitation {
         val kq = SecretBytes.wrap(unsealKey)
         var seed: SecretBytes? = null
@@ -125,7 +146,7 @@ class FamilyInvites(
             val sealedSecret = familySecretKey?.let {
                 symmetricCipher.seal(kq, it.formatted.encodeToByteArray(), aad(PART_SECRET, id)).toBase64()
             }
-            return FamilyInvitation(id, seed, previewKey, kq, sealedPreview, sealedSecret)
+            return FamilyInvitation(id, seed, previewKey, kq, sealedPreview, sealedSecret, familyKeyFingerprint)
         } catch (e: Throwable) {
             seed?.destroy()
             previewKey?.destroy()
@@ -143,7 +164,8 @@ class FamilyInvites(
     }
 
     /**
-     * The QR payload at [epochSeconds]: `{"type":"uangku-invite-v1","id","code","preview_key","sealed_secret"}`
+     * The QR payload at [epochSeconds]:
+     * `{"type":"uangku-invite-v1","id","code","preview_key","sealed_secret","family_key"}`
      * (`sealed_secret` left out when the family has no Secret Key). Rebuild it every [STEP_SECONDS].
      */
     suspend fun qrFrame(invitation: FamilyInvitation, epochSeconds: Long): String = buildJsonObject {
@@ -152,11 +174,13 @@ class FamilyInvites(
         put(QR_CODE, code(invitation, epochSeconds))
         put(QR_PREVIEW_KEY, EncodingUtils.encodeBase64(invitation.previewKey.copyBytes()))
         invitation.sealedSecret?.let { put(QR_SEALED_SECRET, it) }
+        put(QR_FAMILY_KEY, invitation.familyKeyFingerprint)
     }.toString()
 
     /**
      * Reads a scanned QR payload. A `sealed_secret` that could never open is refused here, before the join uses up
-     * the invitation; whether it is authentic only shows in [openSecret].
+     * the invitation; whether it is authentic only shows in [openSecret]. So is one without a `family_key`: the joiner
+     * could not tell the family's key from one the server made up.
      *
      * @throws CryptoException.InvalidCiphertextFormat if it is not an invitation frame of this version.
      */
@@ -174,8 +198,14 @@ class FamilyInvites(
         } else {
             null
         }
+        val familyKey = if (QR_FAMILY_KEY in json) {
+            json.string(QR_FAMILY_KEY)?.takeIf(FamilyKeyFingerprint::isValid) ?: throw invalidFrame(QR_FAMILY_KEY)
+        } else {
+            null
+        }
+        if (sealedSecret != null && familyKey == null) throw invalidFrame(QR_FAMILY_KEY)
         val previewKey = json.string(QR_PREVIEW_KEY)?.let(::decodeKey) ?: throw invalidFrame(QR_PREVIEW_KEY)
-        return FamilyInviteQr(id, code, SecretBytes.wrap(previewKey), sealedSecret)
+        return FamilyInviteQr(id, code, SecretBytes.wrap(previewKey), sealedSecret, familyKey)
     }
 
     /**
@@ -279,6 +309,7 @@ class FamilyInvites(
         private const val QR_CODE = "code"
         private const val QR_PREVIEW_KEY = "preview_key"
         private const val QR_SEALED_SECRET = "sealed_secret"
+        private const val QR_FAMILY_KEY = "family_key"
         private const val PREVIEW_FAMILY = "family"
         private const val PREVIEW_INVITER = "inviter"
         private val UUID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")

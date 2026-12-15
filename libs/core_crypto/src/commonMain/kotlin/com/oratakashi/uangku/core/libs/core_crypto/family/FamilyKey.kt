@@ -2,6 +2,7 @@ package com.oratakashi.uangku.core.libs.core_crypto.family
 
 import com.oratakashi.uangku.core.libs.core_crypto.envelope.HybridEnvelope
 import com.oratakashi.uangku.core.libs.core_crypto.key.SecretBytes
+import com.oratakashi.uangku.core.libs.core_crypto.key.UangkuSecretKey
 
 /**
  * A family's key pair at one [keyVersion], held while the family is open on this device
@@ -81,11 +82,17 @@ class NewFamilyKey(val key: FamilyKey, val ownMemberKey: MemberKey)
  *
  * [secretWrap] is set when the rotation carried a Family Secret Key: send it as the commit's
  * `secret_wrapped_private_key`, `secret_kek` and `secret_generation` (persist it with the candidate; it is not secret either).
+ *
+ * [newSecretKey] is set by [FamilyKeyring.rotateWithNewSecret]: commit with `secret_change: true` and show it in the
+ * Family Kit once the commit is accepted. It IS secret and cannot be read back from [secretWrap]: do not persist it.
+ * Lost before the commit, seal the candidate under another new one ([FamilyKeyring.sealSecret], same generation); lost
+ * after it, change the Secret Key (`PUT /family/{id}/secret`).
  */
 class RotatedFamilyKey(
     val key: FamilyKey,
     val memberKeys: List<MemberKey>,
     val secretWrap: FamilySecretWrap? = null,
+    val newSecretKey: UangkuSecretKey? = null,
 )
 
 /**
