@@ -29,6 +29,9 @@ class UangkuSecretKey private constructor(val formatted: String) {
         const val PREFIX = "UANGKU"
         val SEGMENT_LENGTHS = listOf(6, 6, 5, 5, 5)
 
+        /** Length of [formatted]: the prefix, the segments and a dash before each segment. All ASCII. */
+        internal val FORMATTED_LENGTH = PREFIX.length + SEGMENT_LENGTHS.sumOf { it + 1 }
+
         /** Unambiguous generation alphabet (Crockford base32, uppercase). Still a subset of `[A-Z0-9]`. */
         private const val GENERATION_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
         private val SEGMENT_REGEX = Regex("[A-Z0-9]+")

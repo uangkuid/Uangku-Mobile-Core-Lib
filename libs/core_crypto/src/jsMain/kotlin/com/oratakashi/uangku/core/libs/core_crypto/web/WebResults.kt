@@ -119,7 +119,11 @@ class KeyFingerprintResult internal constructor(
  */
 @JsExport
 class EnvelopeContextInput(
-    /** The table the value lives in, e.g. `wallets`, `wallet_transactions`, `family_member_keys`. */
+    /**
+     * The table the value lives in, e.g. `wallets`, `wallet_transactions`, `family_member_keys`, or
+     * `family_members` for a member's `display_name` (record id = member user id, scope = family id, revision =
+     * `display_name_revision`; seal it to the family key, `docs/encryption.md` §9.4).
+     */
     val table: String,
     /** The row's id (client-generated UUID), so an envelope cannot be moved to another row. */
     val recordId: String,
@@ -198,4 +202,57 @@ class RotatedFamilyKeyResult internal constructor(
      * candidate without their wrap and rotate again to the next version right away.
      */
     val familyKey: FamilyKey,
+    /**
+     * Set by [UangkuCrypto.rotateFamilyKeyWithSecret]: send as the commit's `secret_wrapped_private_key` and
+     * `secret_kek`, with its `secret_generation`, and persist it with the candidate (not secret). Null without a Family Secret Key.
+     */
+    val secretWrap: FamilySecretWrapResult?,
+)
+
+/**
+ * The family key sealed under the Family Secret Key ([UangkuCrypto.sealFamilySecret],
+ * [UangkuCrypto.rotateFamilyKeyWithSecret]).
+ */
+@JsExport
+class FamilySecretWrapResult internal constructor(
+    /** The `key_version` of the family key it holds. */
+    val keyVersion: Int,
+    /** Send as `secret_generation` (`PUT /family/{id}/secret` and the rotation commit). */
+    val secretGeneration: Int,
+    /** Send as `secret_wrapped_private_key`: base64 `0x02‖iv‖ct‖tag`. */
+    val secretWrappedPrivateKey: String,
+    /** Send as `secret_kek`: envelope v3 JSON. */
+    val secretKek: String,
+)
+
+/** Output of [UangkuCrypto.selfGrantFamilyKey]. */
+@JsExport
+class SelfGrantedFamilyKeyResult internal constructor(
+    /** The open family key. */
+    val familyKey: FamilyKey,
+    /** Send as the body of `POST /family/{id}/my-key` (`user_id` is implied), with `key_version` = `familyKey.keyVersion`. */
+    val ownMemberKey: MemberKeyResult,
+)
+
+/**
+ * Input: the Family Secret Key a rotation carries forward. Give exactly one source: [secretKek] (the family's
+ * `secret_kek` envelope JSON from `GET /family/{id}/secret-wrap`, admins only, opened with the current family key; [secretKekSignerKeysBase64] are its `kid`'s
+ * `sign_public_key`s from the app's verified pins) or [secretKey] (the Secret Key typed by the admin).
+ */
+@JsExport
+class FamilySecretInput(
+    /** The family's `secret_generation` now. */
+    val secretGeneration: Int,
+    /** `secret_wrapped_private_key` of the current key (`GET /family/{id}/secret-wrap`). */
+    val currentSecretWrappedPrivateKey: String,
+    val secretKek: String?,
+    val secretKekSignerKeysBase64: Array<String>,
+    val secretKey: String?,
+)
+
+/** Output of [UangkuCrypto.openFamilyInvitePreview]: the names the inviting client sealed. */
+@JsExport
+class FamilyInvitePreviewResult internal constructor(
+    val familyName: String,
+    val inviterName: String,
 )

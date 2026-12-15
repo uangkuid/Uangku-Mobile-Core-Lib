@@ -3,6 +3,8 @@
 package com.oratakashi.uangku.core.libs.core_crypto.web
 
 import com.oratakashi.uangku.core.libs.core_crypto.key.SecretBytes
+import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyInviteQr as CoreFamilyInviteQr
+import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyInvitation as CoreFamilyInvitation
 import com.oratakashi.uangku.core.libs.core_crypto.family.FamilyKey as CoreFamilyKey
 import com.oratakashi.uangku.core.libs.core_crypto.account.LoginPreparation as CoreLoginPreparation
 import com.oratakashi.uangku.core.libs.core_crypto.account.UnlockedSession as CoreUnlockedSession
@@ -88,5 +90,48 @@ class FamilyKey internal constructor(internal val core: CoreFamilyKey) {
     val isDestroyed: Boolean get() = core.isDestroyed
 
     /** Zeroizes the private key. Idempotent. */
+    fun destroy() = core.destroy()
+}
+
+/**
+ * Handle to a time-based family invitation ([UangkuCrypto.createFamilyInvite]). The fields are what
+ * `POST /family/{id}/invite` sends; the preview key stays inside and only reaches the QR. Destroy it once
+ * someone joined or it expired.
+ */
+@JsExport
+class FamilyInvite internal constructor(internal val core: CoreFamilyInvitation) {
+    /** Send as `id`. */
+    val id: String get() = core.id
+
+    /** Send as `totp_seed`. */
+    val totpSeedBase64: String get() = core.totpSeedBase64
+
+    /** Send as `unseal_key`. */
+    val unsealKeyBase64: String get() = core.unsealKeyBase64
+
+    /** Send as `sealed_preview`. */
+    val sealedPreview: String get() = core.sealedPreview
+
+    val isDestroyed: Boolean get() = core.isDestroyed
+
+    /** Zeroizes the keys. Idempotent. */
+    fun destroy() = core.destroy()
+}
+
+/** A scanned invitation QR ([UangkuCrypto.parseFamilyInviteQr]). */
+@JsExport
+class FamilyInviteQr internal constructor(internal val core: CoreFamilyInviteQr) {
+    /** Send as `invitation_id`; also the id of `GET /family/invite/{id}/preview`. */
+    val id: String get() = core.id
+
+    /** Send as `code`. */
+    val code: String get() = core.code
+
+    /** Whether the QR carries the Family Secret Key. */
+    val hasSecretKey: Boolean get() = core.sealedSecret != null
+
+    val isDestroyed: Boolean get() = core.previewKey.isDestroyed
+
+    /** Zeroizes the preview key. Idempotent. */
     fun destroy() = core.destroy()
 }
