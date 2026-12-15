@@ -159,7 +159,8 @@ yang memberi.
       di-commit: oleh commit sendiri, atau karena `my-key` menunjukkan versi itu (atau yang lebih baru) sudah
       tersimpan dengan key lain, yang kemudian dibuka.
     - Kalau app sudah mengunggah record tapi kandidatnya tidak ada di simpanan (mis. storage hilang), jangan
-      commit. Panggil `DELETE …/rotation` supaya semua staging dibuang, lalu mulai dari awal. Commit di atas staging
+      commit. Buang staging-nya lewat `DELETE …/rotation` kalau `rotation_id`-nya masih disimpan, atau
+      tunggu rotasi itu kedaluwarsa kalau tidak (lihat langkah 1 **Alur rotasi**), lalu mulai dari awal. Commit di atas staging
       yang disegel ke kandidat lain akan menyegel sebagian data ke key yang tidak dipegang siapa pun.
   - **`rotateWithNewSecret(current, session, userId, members, trust, currentSecretGeneration)`**: `rotate` yang sekaligus
     mengganti Family Secret Key dalam satu commit (`secret_change: true`, `encryption.md` §9.1 dan §9.2). Dipakai untuk
@@ -215,8 +216,14 @@ yang memberi.
 - **Alur rotasi** (`Uangku-BE/docs/encryption.md` §9). Selama rotasi berjalan, server menolak penulisan data
   family dengan 423.
   1. `POST /family/{id}/rotation` untuk memulai. Simpan `data.id` bersama kandidat: itulah `rotation_id`, wajib di setiap
-     unggahan dan commit (`400` tanpanya). Respons `409` saat memulai ulang tidak memuat id itu. Kalau id-nya hilang,
-     abort lalu mulai lagi dengan kandidat yang sama.
+     unggahan dan commit (`400` tanpanya). Respons `409` saat memulai ulang tidak memuat id itu.
+     - **App hanya boleh abort sendiri rotasi yang id-nya ia simpan** dari respons mulai. `data.started_by` tidak cukup:
+       itu menunjukkan akunnya, bukan perangkat atau tab yang memulai. `DELETE …/rotation` juga tidak menerima id, jadi
+       yang dibatalkan adalah rotasi mana pun yang sedang berjalan.
+     - Id hilang (mis. respons mulai tidak sampai) dan memulai ulang dijawab `409`: jangan abort otomatis. Tunggu sampai
+       `data.expires_at`, lalu mulai lagi dengan kandidat yang sama; kalau masih `409` dengan `expires_at` yang baru,
+       rotasi itu memang sedang dikerjakan di tempat lain. Admin boleh membatalkannya lebih cepat, tetapi hanya lewat
+       konfirmasi eksplisit yang menyebut bahwa rotasi di perangkat lain bisa ikut batal.
   2. `rotate` untuk mendapat key kandidat (atau buka kandidat simpanan untuk versi yang sama), lalu simpan kandidat itu.
   3. Untuk setiap record di `GET …/rotation/records`, panggil `rekey`, atau `rekeyDisplayName` untuk `family_members`. Manifest memuat `families.name`,
      `family_members.display_name` (§9.4), `wallets.name`/`amount`, `transactions.amount`/`note`, dan
