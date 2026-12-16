@@ -76,14 +76,7 @@ class KeyFingerprint private constructor(private val digest: ByteArray) {
             signPublicKey: ByteArray = ByteArray(0),
             provider: CryptographyProvider = CryptographyProvider.Default,
         ): KeyFingerprint {
-            val der = try {
-                provider.get(RSA.OAEP)
-                    .publicKeyDecoder(SHA256)
-                    .decodeFromByteArray(RSA.PublicKey.Format.PEM, EncodingUtils.decodeBase64(encPublicKeyBase64))
-                    .encodeToByteArray(RSA.PublicKey.Format.DER)
-            } catch (e: Throwable) {
-                throw CryptoException.DecryptionFailure(e)
-            }
+            val der = rsaPublicKeyDer(encPublicKeyBase64, provider)
             if (signPublicKey.isNotEmpty()) {
                 try {
                     ecdsaProvider().get(ECDSA).publicKeyDecoder(EC.Curve.P256)
@@ -117,4 +110,22 @@ class KeyFingerprint private constructor(private val digest: ByteArray) {
             return byteArrayOf((n ushr 24).toByte(), (n ushr 16).toByte(), (n ushr 8).toByte(), n.toByte()) + value
         }
     }
+}
+
+/**
+ * [publicKeyBase64] (`base64(PEM SPKI)`) re-encoded as SPKI DER, so PEM line breaks or headers never change a
+ * fingerprint of it.
+ *
+ * @throws CryptoException.DecryptionFailure if it is not a parseable RSA public key.
+ */
+internal suspend fun rsaPublicKeyDer(
+    publicKeyBase64: String,
+    provider: CryptographyProvider = CryptographyProvider.Default,
+): ByteArray = try {
+    provider.get(RSA.OAEP)
+        .publicKeyDecoder(SHA256)
+        .decodeFromByteArray(RSA.PublicKey.Format.PEM, EncodingUtils.decodeBase64(publicKeyBase64))
+        .encodeToByteArray(RSA.PublicKey.Format.DER)
+} catch (e: Throwable) {
+    throw CryptoException.DecryptionFailure(e)
 }

@@ -122,7 +122,8 @@ class EnvelopeContextInput(
     /**
      * The table the value lives in, e.g. `wallets`, `wallet_transactions`, `family_member_keys`, or
      * `family_members` for a member's `display_name` (record id = member user id, scope = family id, revision =
-     * `display_name_revision`; seal it to the family key, `docs/encryption.md` §9.4).
+     * `display_name_revision`; seal it to the family key, `docs/encryption.md` §9.4, and read it with
+     * [UangkuCrypto.openFamilyMemberName]).
      */
     val table: String,
     /** The row's id (client-generated UUID), so an envelope cannot be moved to another row. */
@@ -178,7 +179,7 @@ class NewFamilyKeyResult internal constructor(
     val familyKey: FamilyKey,
 )
 
-/** Output of [UangkuCrypto.rotateFamilyKey] — maps onto `POST /family/{id}/rotation/commit`. */
+/** Output of the [UangkuCrypto.rotateFamilyKey] variants — maps onto `POST /family/{id}/rotation/commit`. */
 @JsExport
 class RotatedFamilyKeyResult internal constructor(
     /** Send as `public_key`. */
@@ -198,15 +199,20 @@ class RotatedFamilyKeyResult internal constructor(
      * [keyVersion] and [memberKeys] (e.g. IndexedDB; none of it is secret). Reopen the candidate from your
      * own wrap (`memberKeys[0]`) with [UangkuCrypto.openFamilyKey], your own `signPublicKeyBase64` as the
      * granter key. Keep it through aborts and expiries until this version has committed. If it is lost after an
-     * upload, abort the rotation instead of committing. To remove a member, revoke first, then commit this
+     * upload, do not commit: let the rotation expire, or have the admin confirm cancelling it. To remove a member, revoke first, then commit this
      * candidate without their wrap and rotate again to the next version right away.
      */
     val familyKey: FamilyKey,
     /**
-     * Set by [UangkuCrypto.rotateFamilyKeyWithSecret]: send as the commit's `secret_wrapped_private_key` and
+     * Set by [UangkuCrypto.rotateFamilyKeyWithSecret] and [UangkuCrypto.rotateFamilyKeyWithNewSecret]: send as the commit's `secret_wrapped_private_key` and
      * `secret_kek`, with its `secret_generation`, and persist it with the candidate (not secret). Null without a Family Secret Key.
      */
     val secretWrap: FamilySecretWrapResult?,
+    /**
+     * Set by [UangkuCrypto.rotateFamilyKeyWithNewSecret]: the new Family Secret Key. Commit with `secret_change: true`,
+     * then show it in the Family Kit. It is secret and cannot be read back from [secretWrap]: do not persist it.
+     */
+    val newSecretKey: String?,
 )
 
 /**

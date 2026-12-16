@@ -118,7 +118,8 @@ class FamilyKeyring(
      * [current] (`GET /family/{id}/secret-wrap`). The secret must open that wrap to [current]'s own private
      * key, so a KEK of another Secret Key or generation is never carried forward; the new key is then sealed
      * under it as [RotatedFamilyKey.secretWrap] (the commit's `secret_wrapped_private_key`,
-     * `secret_kek` and `secret_generation`, which stays the same).
+     * `secret_kek` and `secret_generation`, which stays the same). To also replace the Secret Key, as after removing
+     * a member, use [rotateWithNewSecret].
      *
      * @throws IllegalArgumentException if [members] repeats a user or contains [userId], or only one of
      *   [secret] and [currentSecretWrappedPrivateKey] is given, or [secret] is another family's.
@@ -139,6 +140,56 @@ class FamilyKeyring(
         require((secret == null) == (currentSecretWrappedPrivateKey == null)) {
             "A secret goes with the current secret wrap"
         }
+        return rotateTo(current, session, userId, members, trust, secret) {
+            if (secret != null) requireSecretHolds(current, secret, currentSecretWrappedPrivateKey!!)
+        }
+    }
+
+    /**
+     * [rotate] that also replaces the Family Secret Key, in one commit (`secret_change: true`, `docs/encryption.md`
+     * §9.1 and §9.2): what cuts off a removed member who still holds the old Secret Key. The Secret Key is made here,
+     * for this key only ([RotatedFamilyKey.newSecretKey]), so the new family key is never sealed under the old Secret
+     * Key, nor the new one's KEK to the old family key.
+     *
+     * [currentSecretGeneration] is the family's `secret_generation` now, 0 when it has no Secret Key yet; the new
+     * secret wrap is for that + 1.
+     *
+     * Not for a `key_version` that already has a candidate whose wraps were sent: commit that one first (carrying the
+     * current Secret Key), then call this for the next version.
+     *
+     * @throws IllegalArgumentException if [members] repeats a user or contains [userId], or [current] is destroyed.
+     * @throws CryptoException.InvalidEnvelopeContext if [currentSecretGeneration] is negative.
+     * @throws CryptoException.UntrustedKey if [trust] refuses any member; nothing is generated.
+     */
+    suspend fun rotateWithNewSecret(
+        current: FamilyKey,
+        session: UnlockedSession,
+        userId: String,
+        members: List<FamilyMember>,
+        trust: MemberTrust,
+        currentSecretGeneration: Long,
+    ): RotatedFamilyKey {
+        ensureAlive(current)
+        val secretKey = UangkuSecretKey.generate()
+        val secret = deriveSecret(current.familyId, secretKey, currentSecretGeneration + 1)
+        try {
+            val rotated = rotateTo(current, session, userId, members, trust, secret) {}
+            return RotatedFamilyKey(rotated.key, rotated.memberKeys, rotated.secretWrap, secretKey)
+        } finally {
+            secret.destroy()
+        }
+    }
+
+    /** The next key pair, wrapped for everyone and sealed under [secret]. [check] runs after the trust checks, before generating. */
+    private suspend fun rotateTo(
+        current: FamilyKey,
+        session: UnlockedSession,
+        userId: String,
+        members: List<FamilyMember>,
+        trust: MemberTrust,
+        secret: FamilySecret?,
+        check: suspend () -> Unit,
+    ): RotatedFamilyKey {
         // One copy for the checks and the wraps: a caller's list that changes while the key is
         // generated must not get a member wrapped that the trust check never saw.
         val snapshot = members.toList()
@@ -147,7 +198,7 @@ class FamilyKeyring(
         val keyVersion = current.keyVersion + 1
         wrapContext(current.familyId, userId, keyVersion)
         snapshot.forEach { trust.requireVerified(it) }
-        if (secret != null) requireSecretHolds(current, secret, currentSecretWrappedPrivateKey!!)
+        check()
 
         val next = generate(current.familyId, keyVersion)
         try {
@@ -168,9 +219,11 @@ class FamilyKeyring(
      *
      * [writerSignKeysBase64] are the writer's (`kid`) keys from this device's **verified** pins, the
      * retained pre-reset ones included. A record that does not verify is never re-signed: the rotation
-     * stops there (§7.3).
+     * stops there (§7.3). A member's `display_name` goes through [rekeyDisplayName] instead, which also checks who
+     * may sign it.
      *
-     * @throws IllegalArgumentException if [to] is not the next version of [from]'s family, or a key is destroyed.
+     * @throws IllegalArgumentException if [to] is not the next version of [from]'s family, a key is destroyed, or
+     *   [context] is a `display_name`.
      * @throws CryptoException.SignatureInvalid if no key in [writerSignKeysBase64] verifies [envelope].
      * @throws CryptoException.InvalidEnvelopeContext if [newContext] is another record, field or scope,
      *   or does not move the revision forward.
@@ -185,15 +238,72 @@ class FamilyKeyring(
         session: UnlockedSession,
         userId: String,
     ): HybridEnvelope {
-        ensureAlive(from)
-        ensureAlive(to)
-        require(from.familyId == to.familyId && to.keyVersion == from.keyVersion + 1) {
-            "The target key must be the next version of the same family"
+        ensureNext(from, to)
+        require(!isDisplayName(context)) { "Use rekeyDisplayName for a member's display_name" }
+        return this.envelope.reseal(
+            from.privateKeyPem, envelope, context, writerSignKeysBase64, to.publicKeyBase64, newContext, session.signer(userId),
+        )
+    }
+
+    /**
+     * The `display_name` of [memberId] at `display_name_revision` [revision] (`docs/encryption.md` §9.4), or null when
+     * the member has no name to show: it is blank, or its signer ([envelope]'s `kid`) is neither the member nor one of
+     * [adminIds], the family's current admins. Another member may not name someone, even one whose keys are verified.
+     *
+     * [signerSignPublicKeysBase64] are the `sign_public_key`(s) of the `kid` from this device's own verified pins. The
+     * admin list comes from the server, so this narrows what a compromised server can do; it does not rule it out.
+     *
+     * @throws CryptoException.SignatureInvalid if the signer may sign it but no candidate key verifies.
+     */
+    suspend fun openDisplayName(
+        key: FamilyKey,
+        memberId: String,
+        revision: Long,
+        envelope: HybridEnvelope,
+        adminIds: Collection<String>,
+        signerSignPublicKeysBase64: List<String>,
+    ): String? {
+        ensureAlive(key)
+        val context = displayNameContext(key.familyId, memberId, revision)
+        if (!maySignName(envelope, memberId, adminIds)) return null
+        return this.envelope.openWithAnyKey(key.privateKeyPem, envelope, context, signerSignPublicKeysBase64)
+            .decodeToString().takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * [rekey] for a `family_members.display_name` record of the manifest: [memberId] and [revision] are its
+     * `record_id` and `revision`, and the result is for [revision] + 1. A name whose signer is neither the member nor
+     * one of [adminIds] (an admin since demoted, another member) is never re-signed: an empty name is sealed instead,
+     * which readers show as no name, and the rotation goes on.
+     *
+     * @throws IllegalArgumentException if [to] is not the next version of [from]'s family, or a key is destroyed.
+     * @throws CryptoException.SignatureInvalid if the signer may sign it but no key in [writerSignKeysBase64]
+     *   verifies: stop the rotation, as for any other record.
+     */
+    suspend fun rekeyDisplayName(
+        from: FamilyKey,
+        to: FamilyKey,
+        memberId: String,
+        revision: Long,
+        envelope: HybridEnvelope,
+        adminIds: Collection<String>,
+        writerSignKeysBase64: List<String>,
+        session: UnlockedSession,
+        userId: String,
+    ): HybridEnvelope {
+        ensureNext(from, to)
+        val context = displayNameContext(from.familyId, memberId, revision)
+        val newContext = displayNameContext(from.familyId, memberId, revision + 1)
+        if (!maySignName(envelope, memberId, adminIds)) {
+            return this.envelope.seal(to.publicKeyBase64, newContext, session.signer(userId), ByteArray(0))
         }
         return this.envelope.reseal(
             from.privateKeyPem, envelope, context, writerSignKeysBase64, to.publicKeyBase64, newContext, session.signer(userId),
         )
     }
+
+    private fun maySignName(envelope: HybridEnvelope, memberId: String, adminIds: Collection<String>) =
+        envelope.signerId == memberId || envelope.signerId in adminIds
 
     /**
      * The [FamilySecret] of [secretGeneration] from the Family Secret Key itself: a new family
@@ -271,6 +381,9 @@ class FamilyKeyring(
      * [current]'s own private key, so an old Secret Key typed under the new generation is refused. [sealSecret]
      * makes no such check.
      *
+     * Not for a candidate of [rotateWithNewSecret]: that one needs a Secret Key no one had before. Seal it again with
+     * [sealSecret] under its own [RotatedFamilyKey.newSecretKey] (or another new one) at the stored generation + 1.
+     *
      * @throws IllegalArgumentException if [candidate] is not the next version of [current]'s family, [secret] is
      *   another family's, or a key is destroyed.
      * @throws CryptoException.IntegrityCheckFailure if [secret] does not open [currentSecretWrappedPrivateKey].
@@ -284,11 +397,7 @@ class FamilyKeyring(
         session: UnlockedSession,
         userId: String,
     ): FamilySecretWrap {
-        ensureAlive(current)
-        ensureAlive(candidate)
-        require(current.familyId == candidate.familyId && candidate.keyVersion == current.keyVersion + 1) {
-            "The candidate must be the next version of the same family"
-        }
+        ensureNext(current, candidate)
         requireSecretHolds(current, secret, currentSecretWrappedPrivateKey)
         return sealSecret(candidate, secret, session, userId)
     }
@@ -300,6 +409,13 @@ class FamilyKeyring(
      * after which this member opens the key with [open] like any other (their own `sign_public_key` as the
      * granter) and no device needs the Secret Key again.
      *
+     * [expectedFamilyKeyFingerprint] is [FamilyInviteQr.familyKeyFingerprint] of the scanned invitation. Without it,
+     * whoever holds the Secret Key and controls the server could serve a family key of their own. Pass null only when
+     * there is no QR (a typed 8-character code).
+     *
+     * @throws CryptoException.UntrustedKey if [familyPublicKeyBase64] is not the key the QR named: the family was
+     *   rotated since, or the server offers another key. Nothing is opened. Do not join again: scan a fresh QR and
+     *   retry with its fingerprint, or wait for an admin's `member-key`.
      * @throws CryptoException.IntegrityCheckFailure if [secret] is not the family's current Secret Key, or the
      *   wrap was made for another family, key version or generation.
      * @throws CryptoException.KeyMismatch if [familyPublicKeyBase64] is not the public half of what opened.
@@ -312,8 +428,12 @@ class FamilyKeyring(
         secret: FamilySecret,
         session: UnlockedSession,
         userId: String,
+        expectedFamilyKeyFingerprint: String?,
     ): SelfGrantedFamilyKey {
         wrapContext(familyId, userId, keyVersion)
+        if (expectedFamilyKeyFingerprint != null) {
+            FamilyKeyFingerprint.requireMatch(expectedFamilyKeyFingerprint, familyPublicKeyBase64)
+        }
         val key = openWithSecret(familyId, keyVersion, familyPublicKeyBase64, secretWrappedPrivateKey, secret)
         try {
             return SelfGrantedFamilyKey(key, wrap(key, userId, session.publicKeyBase64, session, userId))
@@ -395,6 +515,14 @@ class FamilyKeyring(
         }
     }
 
+    private fun ensureNext(from: FamilyKey, to: FamilyKey) {
+        ensureAlive(from)
+        ensureAlive(to)
+        require(from.familyId == to.familyId && to.keyVersion == from.keyVersion + 1) {
+            "The target key must be the next version of the same family"
+        }
+    }
+
     private fun ensureAlive(key: FamilyKey) {
         require(!key.isDestroyed) { "The family key has been destroyed" }
     }
@@ -417,10 +545,13 @@ class FamilyKeyring(
         /**
          * The context of a member's `display_name` (`docs/encryption.md` §9.4): the member seals their own name to
          * the family key for `(family_members, member user id, display_name, family id, display_name_revision)`.
-         * The rotation manifest lists it as a `family_members` record; [rekey] moves it like any other family data.
+         * Read it with [openDisplayName]. The rotation manifest lists it as a `family_members` record, which
+         * [rekeyDisplayName] moves.
          */
         fun displayNameContext(familyId: String, memberId: String, revision: Long) =
             EnvelopeContext(MEMBERS_TABLE, memberId, DISPLAY_NAME_FIELD, familyId, revision)
+
+        internal fun isDisplayName(context: EnvelopeContext) = context.table == MEMBERS_TABLE
 
         private const val TABLE = "family_member_keys"
         private const val FIELD = "wrapped_private_key"

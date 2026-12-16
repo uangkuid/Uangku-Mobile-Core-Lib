@@ -152,13 +152,33 @@ yang memberi.
       (`deriveSecret`). Fungsi ini memeriksa dulu bahwa secret itu membuka wrap yang sekarang ke private key `current`,
       jadi Secret Key lama yang diketik ditolak (`IntegrityCheckFailure`); `sealSecret` tidak memeriksanya, jadi jangan
       dipakai di sini. Ganti `secretWrap` di simpanan dengan hasilnya, lalu commit lagi. Jangan memanggil `rotate` lagi.
+      Kandidat dari `rotateWithNewSecret` berbeda: lihat bagiannya di bawah.
+    - `409` `rotation_replaced` (saat mengunggah atau commit): `rotation_id` yang dikirim bukan rotasi yang sedang
+      berjalan. Hentikan percobaan itu. Jangan mengirim ulang isinya dengan id lain dan jangan abort rotasi yang baru.
     - Simpanan itu **tidak** dihapus saat abort atau kedaluwarsa. Simpanan hanya dihapus setelah versi itu
       di-commit: oleh commit sendiri, atau karena `my-key` menunjukkan versi itu (atau yang lebih baru) sudah
       tersimpan dengan key lain, yang kemudian dibuka.
     - Kalau app sudah mengunggah record tapi kandidatnya tidak ada di simpanan (mis. storage hilang), jangan
-      commit. Panggil `DELETE …/rotation` supaya semua staging dibuang, lalu mulai dari awal. Commit di atas staging
-      yang disegel ke kandidat lain akan menyegel sebagian data ke key yang tidak dipegang siapa pun.
-  - **Mengeluarkan anggota: revoke dulu, baru rotasi** (urutan `encryption.md` §9). Revoke (dan leave) tidak
+      commit. Biarkan rotasi itu kedaluwarsa atau minta admin membatalkannya (lihat **App tidak pernah abort otomatis**
+      di **Alur rotasi**), lalu mulai dari awal; staging lama ikut terbuang. Commit di atas staging yang disegel ke kandidat lain akan menyegel sebagian data ke key yang tidak dipegang siapa pun.
+  - **`rotateWithNewSecret(current, session, userId, members, trust, currentSecretGeneration)`**: `rotate` yang sekaligus
+    mengganti Family Secret Key dalam satu commit (`secret_change: true`, `encryption.md` §9.1 dan §9.2). Dipakai untuk
+    menahan anggota yang sudah dikeluarkan, karena ia masih memegang Secret Key lama.
+    - Secret Key baru dibuat di dalam lib khusus untuk key itu dan dikembalikan di `RotatedFamilyKey.newSecretKey`. Key
+      baru tidak pernah disegel dengan Secret Key lama, dan KEK baru tidak pernah disegel ke family key lama.
+    - `currentSecretGeneration` adalah `secret_generation` family sekarang (0 kalau belum punya Secret Key).
+      `secretWrap` dibuat untuk generasi itu + 1.
+    - `newSecretKey` **rahasia** dan tidak bisa dibaca kembali dari `secretWrap`. Jangan ikut disimpan. Tampilkan di Family
+      Kit setelah commit diterima. Simpan bersama kandidat satu penanda bahwa commit-nya memakai `secret_change: true`.
+    - `409` `secret_generation_changed`: segel kandidat yang **sama** dengan `sealSecret(kandidat,
+      deriveSecret(familyId, newSecretKey, generasi tersimpan + 1), …)`. `resealSecret` tidak dipakai di sini, karena ia
+      menuntut Secret Key yang sekarang.
+    - `newSecretKey` hilang sebelum commit (app ditutup): buat Secret Key baru, lalu segel ulang kandidat dengan cara yang
+      sama. Hilang setelah commit diterima: ganti lewat `PUT /family/{id}/secret`.
+    - **Kandidat lama yang commit-nya pernah dikirim** dengan Secret Key lama tidak diubah menjadi `secret_change`. Commit
+      dulu kandidat itu apa adanya, lalu segera panggil `rotateWithNewSecret` ke versi berikutnya.
+  - **Mengeluarkan anggota: revoke dulu, baru rotasi** (urutan `encryption.md` §9). Kalau family punya Secret Key, rotasi
+    terakhir dalam langkah-langkah di bawah memakai `rotateWithNewSecret`. Revoke (dan leave) tidak
     ditolak selama rotasi: server membatalkan rotasi yang sedang berjalan dalam transaksi yang sama, jadi commit
     berikutnya dari rotasi itu mendapat `404`. Kandidat simpanan tetap dipakai sesuai aturan di bawah.
     - Belum ada kandidat yang wrap-nya pernah diunggah: revoke, lalu `rotate` ke versi berikutnya tanpa anggota itu.
@@ -191,18 +211,30 @@ yang memberi.
   untuk revisi berikutnya, dan ditandatangani admin yang merotasi.
   - Syarat: `to` harus versi berikutnya dari family yang sama. Kalau tidak → `IllegalArgumentException`.
   - Penulis yang tidak terverifikasi → `SignatureInvalid`, tanpa tanda tangan baru.
+  - Record `family_members` ditolak (`IllegalArgumentException`): pakai `rekeyDisplayName` (lihat **Nama anggota**).
 - **Alur rotasi** (`Uangku-BE/docs/encryption.md` §9). Selama rotasi berjalan, server menolak penulisan data
   family dengan 423.
-  1. `POST /family/{id}/rotation` untuk memulai.
+  1. `POST /family/{id}/rotation` untuk memulai. Simpan `data.id` bersama kandidat: itulah `rotation_id`, wajib di setiap
+     unggahan dan commit (`400` tanpanya). Respons `409` saat memulai ulang tidak memuat id itu.
+     - **App tidak pernah abort otomatis.** `DELETE …/rotation` tidak menerima id, jadi yang dibatalkan adalah rotasi mana
+       pun yang sedang berjalan. `rotation_id` yang tersimpan tidak membuktikan apa-apa: rotasinya bisa sudah kedaluwarsa
+       dan diganti rotasi dari perangkat lain. `data.started_by` juga hanya menunjukkan akunnya, bukan perangkatnya.
+     - Percobaan yang tidak bisa dilanjutkan cukup ditinggalkan: berhenti mengunggah dan tunggu `expires_at` lewat. Admin
+       boleh membatalkannya lebih cepat, tetapi hanya lewat konfirmasi eksplisit yang menyebut bahwa rotasi di perangkat
+       lain bisa ikut batal.
+     - Id hilang (mis. respons mulai tidak sampai) dan memulai ulang dijawab `409`: tunggu sampai `data.expires_at`, lalu
+       mulai lagi dengan kandidat yang sama. Kalau masih `409` dengan `expires_at` yang baru, rotasi itu memang sedang
+       dikerjakan di tempat lain.
   2. `rotate` untuk mendapat key kandidat (atau buka kandidat simpanan untuk versi yang sama), lalu simpan kandidat itu.
-  3. Untuk setiap record di `GET …/rotation/records`, panggil `rekey`. Manifest memuat `families.name`,
+  3. Untuk setiap record di `GET …/rotation/records`, panggil `rekey`, atau `rekeyDisplayName` untuk `family_members`. Manifest memuat `families.name`,
      `family_members.display_name` (§9.4), `wallets.name`/`amount`, `transactions.amount`/`note`, dan
      `wallet_snapshots.balance` terbaru, masing-masing dengan konteksnya sendiri.
-  4. Unggah hasilnya per batch ke `POST …/rotation/records`.
-  5. Kirim `POST …/rotation/commit` dengan `public_key`, `key_version`, dan `member_keys`. Family yang punya Secret Key
-     juga mengirim `secret_wrapped_private_key`, `secret_kek`, dan `secret_generation` dari `secretWrap` kandidat.
-  - Satu record saja yang gagal diverifikasi menghentikan rotasi (`DELETE …/rotation`) sampai record itu disegel
-    ulang (§7.3). Setelah commit, semua data family yang masih hidup sudah tersegel ke key baru, jadi key lama tidak
+  4. Unggah hasilnya per batch ke `POST …/rotation/records` dengan `rotation_id`.
+  5. Kirim `POST …/rotation/commit` dengan `rotation_id`, `public_key`, `key_version`, dan `member_keys`. Family yang punya Secret Key
+     juga mengirim `secret_wrapped_private_key`, `secret_kek`, dan `secret_generation` dari `secretWrap` kandidat,
+     ditambah `secret_change: true` kalau kandidatnya dari `rotateWithNewSecret`.
+  - Satu record saja yang gagal diverifikasi menghentikan rotasi: jangan commit. Record itu baru bisa disegel ulang
+    (§7.3) setelah rotasinya kedaluwarsa atau dibatalkan admin, karena selama itu penulisan masih dijawab 423. Setelah commit, semua data family yang masih hidup sudah tersegel ke key baru, jadi key lama tidak
     diperlukan lagi.
 - **Family Secret Key** (`encryption.md` §9.2). Rahasia bersama berformat sama dengan Secret Key akun
   (`UangkuSecretKey.generate()`), ditampilkan di Family Kit. Anggota yang memegangnya membuka family key tanpa admin.
@@ -214,9 +246,15 @@ yang memberi.
     `(family_keys, id family, secret_kek, id family, secret_generation)`. `key_version` terikat lewat family key tujuan
     segelnya. Dipakai untuk `POST /family` (generasi 1) dan
     `PUT /family/{id}/secret` (Secret Key baru, generasi tersimpan + 1).
-  - `selfGrant(familyId, keyVersion, publicKey, secretWrap, secret, session, userId)` → `SelfGrantedFamilyKey`:
+  - `selfGrant(familyId, keyVersion, publicKey, secretWrap, secret, session, userId, expectedFamilyKeyFingerprint)` →
+    `SelfGrantedFamilyKey`:
     membuka wrap dari `GET secret-wrap`, membuktikan `public_key` (`KeyMismatch`), lalu membungkusnya untuk diri
     sendiri (`POST my-key`). Secret Key, generasi, versi, atau family yang salah → `IntegrityCheckFailure`.
+    - `expectedFamilyKeyFingerprint` adalah `qr.familyKeyFingerprint`. Kalau `public_key` dari server bukan key itu →
+      `UntrustedKey("family_key")` (web: `UNTRUSTED_KEY`) dan tidak ada yang dibuka. Penyebabnya bisa rotasi baru, atau
+      server menyajikan key buatan orang yang memegang Secret Key. Penjoin sudah menjadi anggota, jadi jangan join lagi:
+      pindai QR baru hanya untuk sidik jarinya lalu ulangi, atau tunggu `member-key` dari admin.
+    - `null` hanya untuk penjoin lewat kode 8 karakter, yang tidak punya sidik jari (risiko yang diterima).
   - `openSecret(key, secretKek, secretGeneration, signerKeys)` → `FamilySecret` dari `secret_kek`
     (`GET /family/{id}/secret-wrap`, hanya untuk admin, satu snapshot dengan `secret_generation`), untuk admin yang
     merotasi tanpa mengetik Secret Key. `rotate(…, secret, currentSecretWrappedPrivateKey)` lalu mengisi
@@ -228,22 +266,24 @@ yang memberi.
     konteksnya. Cek ini pertahanan tambahan, dan juga menolak Secret Key lama yang diketik admin. App menyimpan `secret_generation` tertinggi yang pernah ia lihat per
     family dan menolak yang lebih rendah (sama seperti watermark `key_version`).
   - Web: `sealFamilySecret`, `selfGrantFamilyKey`, `rotateFamilyKeyWithSecret(…, FamilySecretInput)`,
-    `resealFamilySecret(…, FamilySecretInput)`.
+    `rotateFamilyKeyWithNewSecret(…, currentSecretGeneration)`, `resealFamilySecret(…, FamilySecretInput)`.
 - **Undangan berbasis waktu** (`family/FamilyInvites`, `encryption.md` §9.3), identik dengan PHP `InviteTotp`.
-  - `create(familyName, inviterName, familySecretKey?)` → `FamilyInvitation`: id UUID v4, `invite_secret` dan `K_q`
+  - `create(familyName, inviterName, familySecretKey?, familyKey)` → `FamilyInvitation`: id UUID v4, `invite_secret` dan `K_q`
     acak; `totp_seed` / `K_p` = HKDF (`uangku-invite-totp-v1` / `uangku-invite-preview-v1`, salt kosong);
     `sealed_preview` = SealedData(`K_p`, `{"family","inviter"}`, AAD `uangku-invite-v1|preview|<id>`);
     `sealed_secret` = SealedData(`K_q`, Secret Key, AAD `uangku-invite-v1|secret|<id>`). `POST /family/{id}/invite`
     mengirim `id`, `totpSeedBase64`, `unsealKeyBase64`, `sealedPreview`.
   - `code(invitation, epochSeconds)`: 8 karakter Crockford dari HMAC-SHA256(seed, step 8 byte BE), offset
     `last & 0x0f`, step 30 detik. `normalizeCode` (I/L → 1, O → 0, buang spasi dan `-`).
-  - `qrFrame(invitation, epochSeconds)` → JSON `{"type":"uangku-invite-v1","id","code","preview_key","sealed_secret"}`
-    (`sealed_secret` tidak ada kalau family tanpa Secret Key). Seed dan `K_q` tidak pernah masuk QR.
+  - `qrFrame(invitation, epochSeconds)` → JSON
+    `{"type":"uangku-invite-v1","id","code","preview_key","sealed_secret","family_key"}`
+    (`sealed_secret` tidak ada kalau family tanpa Secret Key). `family_key` = base64(SHA-256(SPKI DER `public_key`
+    family)) dari family key yang sedang terbuka di perangkat pengundang. Seed dan `K_q` tidak pernah masuk QR.
   - Penjoin: `parseQrFrame` → `openPreview(qr, sealed_preview)` → join `{invitation_id, code}`. `parseQrFrame`
-    menolak `sealed_secret` yang strukturnya rusak atau panjangnya bukan satu Secret Key (`InvalidCiphertextFormat`),
-    sebelum join menghabiskan undangan. Setelah join:
+    menolak `sealed_secret` yang strukturnya rusak atau panjangnya bukan satu Secret Key (`InvalidCiphertextFormat`), juga
+    `sealed_secret` tanpa `family_key` 32 byte, sebelum join menghabiskan undangan. Setelah join:
     - QR membawa `sealed_secret` (`qr.sealedSecret != null`, web: `hasSecretKey`): `openSecret(qr, unseal_key)` →
-      `UangkuSecretKey` → `deriveSecret` + `selfGrant`.
+      `UangkuSecretKey` → `deriveSecret` + `selfGrant(…, qr.familyKeyFingerprint)`.
     - QR tanpa `sealed_secret`: jangan panggil `openSecret` (`IllegalArgumentException`). Kalau respons join berisi
       `has_secret_key: true`, anggota mengetik Secret Key lalu `deriveSecret` + `selfGrant`. Kalau `false`, anggota
       menunggu admin memberikan family key (`grant`).
@@ -256,8 +296,20 @@ yang memberi.
 - **Nama anggota** (`encryption.md` §9.4): `display_name` adalah envelope v3 yang ditulis anggota itu sendiri ke family
   key, konteks `FamilyKeyring.displayNameContext(familyId, memberId, display_name_revision)` =
   `(family_members, user id anggota, display_name, id family, revision)`. Dikirim lewat `PUT /family/{id}/profile`
-  dan disegel ulang oleh rotasi (`rekey`, setelahnya `kid` adalah admin yang merotasi). Web: `sealEnvelope` /
-  `openFamilyEnvelope` dengan `EnvelopeContextInput("family_members", …)`.
+  dan disegel ulang oleh rotasi (setelahnya `kid` adalah admin yang merotasi).
+  - `openDisplayName(key, memberId, revision, envelope, adminIds, signerKeys)` → `String?`. Nama hanya diterima kalau
+    `kid`-nya anggota itu sendiri atau ada di `adminIds` (admin family **saat ini**). Penanda tangan lain, atau teks
+    kosong → `null`: tampilkan seperti anggota tanpa nama. Penanda tangan yang berwenang tapi tanda tangannya gagal →
+    `SignatureInvalid`.
+  - `rekeyDisplayName(from, to, memberId, revision, envelope, adminIds, writerSignKeys, session, userId)` untuk rotasi.
+    Nama yang ditolak disegel sebagai teks kosong untuk revisi berikutnya, jadi rotasi tetap jalan. `SignatureInvalid`
+    tetap menghentikan rotasi.
+  - `adminIds` berasal dari daftar anggota server, jadi cek ini mempersempit celah server yang dibobol, bukan menutupnya.
+  - Kalau `kid` nama sendiri bukan diri sendiri dan penanda tangannya masih admin, app menyegel ulang nama itu lewat
+    `PUT …/profile`. Kalau sudah bukan admin, app meminta anggota mengisi namanya lagi.
+  - Web: segel dengan `sealEnvelope` dan `EnvelopeContextInput("family_members", …)`, buka dengan `openFamilyMemberName`,
+    rotasi dengan `rekeyFamilyMemberName`. `openFamilyEnvelope`, `resealFamilyEnvelope`, dan `rekeyFamilyEnvelope`
+    menolak `family_members` (`INVALID_ARGUMENT`) supaya cek itu tidak terlewat.
 - Data family (nama family, wallet family dan transaksinya) memakai `HybridEnvelopeCryptor`: segel ke
   `FamilyKey.publicKeyBase64` dan buka dengan `FamilyKey.privateKeyPem`. `FamilyKey.destroy()` dipanggil saat
   logout atau keluar dari family.
@@ -388,7 +440,7 @@ try {
   - `rotateFamilyKey(session, userId, current, members[])` → `{ publicKeyBase64, keyVersion, memberKeys[], familyKey }`,
     untuk commit rotasi. `members` adalah anggota lain, tanpa diri sendiri.
   - `rekeyFamilyEnvelope(session, userId, from, to, json, context, writerSignKeys[], newContext)` memindahkan satu
-    record ke key kandidat saat rotasi.
+    record ke key kandidat saat rotasi; `rekeyFamilyMemberName` untuk record `family_members`.
   - `openFamilyEnvelope(familyKey, json, context, signerPublicKey)` dan
     `resealFamilyEnvelope(session, userId, familyKey, json, context, retainedKeys[], newContext)` untuk data family.
 - Facade membangun graf sendiri (tanpa Koin): `DefaultAccountCrypto(...)` + `HybridEnvelopeCryptor(rsa, aes)`

@@ -130,6 +130,9 @@ class FamilyInviteQr internal constructor(internal val core: CoreFamilyInviteQr)
     /** Whether the QR carries the Family Secret Key. */
     val hasSecretKey: Boolean get() = core.sealedSecret != null
 
+    /** The inviter's family key: pass it to [UangkuCrypto.selfGrantFamilyKey]. Always set when [hasSecretKey]. */
+    val familyKeyFingerprint: String? get() = core.familyKeyFingerprint
+
     val isDestroyed: Boolean get() = core.previewKey.isDestroyed
 
     /** Zeroizes the preview key. Idempotent. */

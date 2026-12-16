@@ -79,6 +79,9 @@ internal object FamilyVectors {
     /** SHA-256 of the PKCS#8 DER inside [fskWrap]. */
     const val FSK_DER_SHA256 = "adf6b544d683a0e19a620de9b2e337fe888e78fd73bbe6596ed4f7babc8dccb1"
 
+    /** `family_key` of the QR: base64(SHA-256(SPKI DER of [fskPublicKeyBase64])), computed outside this library. */
+    const val FSK_PUBLIC_KEY_FINGERPRINT = "2XmbWDqhKiHwAzP8MQBqErUBLc1hbAEadKwHxOZzpJI="
+
     // §9.3
     const val INVITE_SECRET_HEX = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     const val INVITE_UNSEAL_HEX = "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f"
