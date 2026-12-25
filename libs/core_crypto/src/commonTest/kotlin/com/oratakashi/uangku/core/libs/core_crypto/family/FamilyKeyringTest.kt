@@ -76,6 +76,43 @@ class FamilyKeyringTest {
         assertTrue(opened.isDestroyed)
     }
 
+    /**
+     * A transfer from a personal to a family wallet: one transaction per wallet, each sealed to that
+     * wallet's key. A server that serves one side in place of the other is refused.
+     */
+    @Test
+    fun both_sides_of_a_transfer_hold_the_amount_and_cannot_be_swapped() = runTest(timeout = timeout) {
+        val owner = session()
+        val family = keyring.create(familyId, owner, ownerId).key
+        val sent = EnvelopeContext(
+            "transactions", "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", "amount", "3c4d5e6f-7a8b-4c9d-8e1f-2a3b4c5d6e7f", 1,
+        )
+        val received = EnvelopeContext(
+            "transactions", "4d5e6f7a-8b9c-4d0e-9f2a-3b4c5d6e7f80", "amount", "5e6f7a8b-9c0d-4e1f-8a3b-4c5d6e7f8091", 1,
+        )
+        suspend fun seal(recipient: String, context: EnvelopeContext) =
+            envelope.seal(recipient, context, owner.signer(ownerId), "50000".encodeToByteArray())
+
+        val out = seal(owner.publicKeyBase64, sent)
+        val incoming = seal(family.publicKeyBase64, received)
+
+        assertEquals("50000", envelope.open(owner.privateKeyPem, out, sent, owner.signPublicKeyBase64).decodeToString())
+        assertEquals(
+            "50000",
+            envelope.open(family.privateKeyPem, incoming, received, owner.signPublicKeyBase64).decodeToString(),
+        )
+
+        // Each with the key that does decrypt it, so only the context can refuse it.
+        assertFailsWith<CryptoException.SignatureInvalid> {
+            envelope.open(family.privateKeyPem, incoming, sent, owner.signPublicKeyBase64)
+        }
+        assertFailsWith<CryptoException.SignatureInvalid> {
+            envelope.open(owner.privateKeyPem, out, received, owner.signPublicKeyBase64)
+        }
+        // The right context does not help a reader without that wallet's key.
+        assertFails { envelope.open(owner.privateKeyPem, incoming, received, owner.signPublicKeyBase64) }
+    }
+
     @Test
     fun a_verified_member_gets_the_key_and_an_unverified_or_changed_one_does_not() = runTest(timeout = timeout) {
         val owner = session()
