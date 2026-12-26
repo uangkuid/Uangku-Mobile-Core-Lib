@@ -15,6 +15,7 @@ class UangkuSecretKeyTest {
         repeat(1000) {
             val key = UangkuSecretKey.generate()
             assertTrue(keys.add(key.formatted), "generated a duplicate secret key")
+            assertTrue(key.formatted.startsWith("ORATA-"), "new keys carry the Orata prefix")
             // round-trips through the structural parser
             UangkuSecretKey.parse(key.formatted)
         }

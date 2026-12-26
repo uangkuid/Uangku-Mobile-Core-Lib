@@ -51,7 +51,7 @@ class UangkuCryptoTest {
     @Test
     fun register_login_and_envelope_round_trip() = runTest(timeout = timeout) {
         val reg = crypto.prepareRegistration("correcthorse", null, iterations).await()
-        assertTrue(reg.secretKey.startsWith("UANGKU-"))
+        assertTrue(reg.secretKey.startsWith("ORATA-"))
 
         val start = crypto.prepareLogin("correcthorse", reg.secretKey, reg.saltBase64, reg.iterations).await()
         assertEquals(reg.authKey, start.authKey, "login authKey must match the registered one")

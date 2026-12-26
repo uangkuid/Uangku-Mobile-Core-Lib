@@ -14,7 +14,7 @@ package com.oratakashi.uangku.core.libs.core_crypto.web
 /** Output of [UangkuCrypto.prepareRegistration] — maps onto `POST /auth/register`. */
 @JsExport
 class RegistrationResult internal constructor(
-    /** The Secret Key (`UANGKU-…`). Show it to the user once; never send it to the server. */
+    /** The Secret Key (`ORATA-…`). Show it to the user once; never send it to the server. */
     val secretKey: String,
     /** Send as `salt`: base64 of the 16 random KDF salt bytes. */
     val saltBase64: String,

@@ -78,7 +78,7 @@ class UangkuCrypto {
      */
     val defaultKdfIterations: Int = KdfParameters.DEFAULT_ITERATIONS
 
-    /** Generates a new Secret Key (`UANGKU-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX`) from the CSPRNG. */
+    /** Generates a new Secret Key (`ORATA-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX`) from the CSPRNG. */
     fun generateSecretKey(): Promise<String> = launch { UangkuSecretKey.generate().formatted }
 
     /**
@@ -427,7 +427,7 @@ class UangkuCrypto {
     }
 
     /**
-     * Seals [familyKey] under the Family Secret Key [secretKey] (`UANGKU-…`, from [generateSecretKey]) at
+     * Seals [familyKey] under the Family Secret Key [secretKey] (`ORATA-…` or `UANGKU-…`, from [generateSecretKey]) at
      * [secretGeneration], with its KEK sealed to [familyKey] and signed by this [session] as [userId]: the
      * `secret_wrapped_private_key` and `secret_kek` of `POST /family` (generation 1, the key from
      * [createFamilyKey]) and `PUT /family/{id}/secret` (a new Secret Key, generation stored + 1).
@@ -630,7 +630,7 @@ class UangkuCrypto {
      * A time-based family invitation (`docs/encryption.md` §9.3). Send `POST /family/{id}/invite` with
      * `{ id, totp_seed: totpSeedBase64, unseal_key: unsealKeyBase64, sealed_preview: sealedPreview }`, then show
      * [familyInviteQrFrame] as a QR and [familyInviteCode] as text, rebuilt every 30 seconds. [familySecretKey]
-     * (`UANGKU-…`) is sealed into the QR for the member who joins; pass null for a family without one. The QR also
+     * (`ORATA-…` or `UANGKU-…`) is sealed into the QR for the member who joins; pass null for a family without one. The QR also
      * names [familyKey], the open family key, so the joiner refuses any other one.
      */
     fun createFamilyInvite(

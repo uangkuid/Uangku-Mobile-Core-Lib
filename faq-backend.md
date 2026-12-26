@@ -529,7 +529,7 @@ sejalan dengan pendekatan greenfield kalian di §14.
 
 Kami akan expose:
 - 2SKD (PBKDF2 600k + HKDF + XOR) → `unlockKey`, `authKey`
-- Generator Secret Key `UANGKU-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX` (client-side, CSPRNG)
+- Generator Secret Key `ORATA-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX` (client-side, CSPRNG)
 - AES-256-GCM dengan container `ver‖iv‖ct‖tag` kalian
 - RSA-OAEP-4096 + wrap/unwrap private key
 - Hybrid envelope `{v, ek, ct}`
