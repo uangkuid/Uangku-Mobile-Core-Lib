@@ -48,6 +48,22 @@ class KeyDerivationVectorTest {
         }
     }
 
+    /** An `ORATA-` key against PHP, with the password and salt of Set A `ascii_baseline`: the prefix is HKDF ikm. */
+    @Test
+    fun an_orata_key_derives_the_same_bytes_as_the_backend() = runTest {
+        val baseline = KdfVectors.setACase("ascii_baseline")
+        val params = KdfParameters(EncodingUtils.decodeBase64(baseline.saltB64), baseline.iterations)
+        val secretKey = UangkuSecretKey.parse("ORATA-ABC123-DEF456-GHI78-JKL90-MNO12")
+
+        val creds = engine.deriveCredentials(passwordOf(baseline), secretKey, params)
+
+        assertEquals(
+            "861d0fe055634c52b700f87e8ba0539425248232580eafae8e73a3cd8c271e8b",
+            EncodingUtils.encodeHex(creds.unlockKey.copyBytes()),
+        )
+        assertEquals("8qThwc1gTX6ZV+Y1RT22tXIeVIOTFK3zf0yLhYnQRkI=", creds.authKey)
+    }
+
     /**
      * NFC/NFD convergence — the single most valuable property. Our client normalizes to NFC,
      * so an NFD-typed password must derive the SAME authKey as its NFC form (the nfc_cafe

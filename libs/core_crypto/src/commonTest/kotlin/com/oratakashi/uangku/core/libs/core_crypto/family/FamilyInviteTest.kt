@@ -86,6 +86,16 @@ class FamilyInviteTest {
     }
 
     @Test
+    fun the_qr_seals_an_orata_secret_key() = runTest {
+        val secretKey = UangkuSecretKey.parse("ORATA-7QK2M9-XW4RTB-8HNPD-3GVZC-6YJ0A")
+        val invitation = invites.create("Keluarga", "Ayah", secretKey, familyKey)
+
+        val qr = invites.parseQrFrame(invites.qrFrame(invitation, 0))
+
+        assertEquals(secretKey, invites.openSecret(qr, invitation.unsealKeyBase64))
+    }
+
+    @Test
     fun a_code_lasts_one_step() = runTest {
         val invitation = invites.create("Keluarga", "Ayah", null, familyKey)
         val start = 1_765_000_020L
@@ -127,12 +137,14 @@ class FamilyInviteTest {
         fun container(size: Int, version: Byte = 2) =
             "\"" + EncodingUtils.encodeBase64(ByteArray(size).also { it[0] = version }) + "\""
 
-        for (bad in listOf("\"\"", "\"not base64!\"", "null", "7", "{}", container(28), container(29), container(66), container(68), container(67, version = 1))) {
+        for (bad in listOf("\"\"", "\"not base64!\"", "null", "7", "{}", container(28), container(29), container(65), container(68), container(67, version = 1))) {
             assertFailsWith<CryptoException.InvalidCiphertextFormat>(bad) { invites.parseQrFrame(frame(bad)) }
         }
-        // Well-formed but not authentic: the scan takes it, openSecret refuses it.
-        val qr = invites.parseQrFrame(frame(container(67)))
-        assertFailsWith<CryptoException.IntegrityCheckFailure> { invites.openSecret(qr, key) }
+        // Well-formed but not authentic: the scan takes it, openSecret refuses it. 66 bytes is an ORATA- key.
+        for (size in listOf(66, 67)) {
+            val qr = invites.parseQrFrame(frame(container(size)))
+            assertFailsWith<CryptoException.IntegrityCheckFailure> { invites.openSecret(qr, key) }
+        }
     }
 
     @Test

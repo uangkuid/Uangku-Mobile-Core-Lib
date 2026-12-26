@@ -4,7 +4,9 @@ import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
 import dev.whyoleg.cryptography.random.CryptographyRandom
 
 /**
- * The account Secret Key, format `UANGKU-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX`.
+ * The account Secret Key, format `UANGKU-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX`, or the same with `ORATA-`: the product
+ * is now called Orata, and [parse] accepts both. The prefix is part of the key material, so a key is never
+ * rewritten from one prefix to the other.
  *
  * Generated client-side with a CSPRNG and shown to the user exactly once. It is the
  * high-entropy second factor in 2SKD and is **never** sent to the server — the KDF feeds
@@ -26,11 +28,14 @@ class UangkuSecretKey private constructor(val formatted: String) {
     override fun hashCode(): Int = formatted.hashCode()
 
     companion object {
+        /** The prefix [generate] makes. It moves to `ORATA` only after every client parses `ORATA-`. */
         const val PREFIX = "UANGKU"
         val SEGMENT_LENGTHS = listOf(6, 6, 5, 5, 5)
 
-        /** Length of [formatted]: the prefix, the segments and a dash before each segment. All ASCII. */
-        internal val FORMATTED_LENGTH = PREFIX.length + SEGMENT_LENGTHS.sumOf { it + 1 }
+        private val ACCEPTED_PREFIXES = listOf(PREFIX, "ORATA")
+
+        /** Lengths [formatted] can have: a prefix, the segments and a dash before each segment. All ASCII. */
+        internal val FORMATTED_LENGTHS = ACCEPTED_PREFIXES.map { prefix -> prefix.length + SEGMENT_LENGTHS.sumOf { it + 1 } }
 
         /** Unambiguous generation alphabet (Crockford base32, uppercase). Still a subset of `[A-Z0-9]`. */
         private const val GENERATION_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -62,8 +67,9 @@ class UangkuSecretKey private constructor(val formatted: String) {
                     "expected ${SEGMENT_LENGTHS.size + 1} dash-separated parts, got ${parts.size}",
                 )
             }
-            if (parts.first() != PREFIX) {
-                throw CryptoException.InvalidSecretKeyFormat("missing '$PREFIX-' prefix")
+            if (parts.first() !in ACCEPTED_PREFIXES) {
+                val expected = ACCEPTED_PREFIXES.joinToString(" or ") { "'$it-'" }
+                throw CryptoException.InvalidSecretKeyFormat("missing $expected prefix")
             }
             parts.drop(1).forEachIndexed { index, segment ->
                 val expected = SEGMENT_LENGTHS[index]

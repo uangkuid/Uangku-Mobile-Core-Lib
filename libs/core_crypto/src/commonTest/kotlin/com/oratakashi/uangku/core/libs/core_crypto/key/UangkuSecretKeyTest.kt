@@ -30,6 +30,12 @@ class UangkuSecretKeyTest {
     }
 
     @Test
+    fun parse_keeps_an_orata_key_as_typed() {
+        val key = UangkuSecretKey.parse("ORATA-ABC123-DEF456-GHI78-JKL90-MNO12")
+        assertEquals("ORATA-ABC123-DEF456-GHI78-JKL90-MNO12", key.formatted)
+    }
+
+    @Test
     fun parse_rejects_wrong_prefix() {
         assertFailsWith<CryptoException.InvalidSecretKeyFormat> {
             UangkuSecretKey.parse("WRONG-ABC123-DEF456-GHI78-JKL90-MNO12")
