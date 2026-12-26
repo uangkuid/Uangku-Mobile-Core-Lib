@@ -4,8 +4,8 @@ import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
 import dev.whyoleg.cryptography.random.CryptographyRandom
 
 /**
- * The account Secret Key, format `UANGKU-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX`, or the same with `ORATA-`: the product
- * is now called Orata, and [parse] accepts both. The prefix is part of the key material, so a key is never
+ * The account Secret Key, format `ORATA-XXXXXX-XXXXXX-XXXXX-XXXXX-XXXXX`. Keys made before the product was called
+ * Orata start with `UANGKU-`, and [parse] accepts both. The prefix is part of the key material, so a key is never
  * rewritten from one prefix to the other.
  *
  * Generated client-side with a CSPRNG and shown to the user exactly once. It is the
@@ -28,11 +28,13 @@ class UangkuSecretKey private constructor(val formatted: String) {
     override fun hashCode(): Int = formatted.hashCode()
 
     companion object {
-        /** The prefix [generate] makes. It moves to `ORATA` only after every client parses `ORATA-`. */
-        const val PREFIX = "UANGKU"
+        /** The prefix [generate] makes. */
+        const val PREFIX = "ORATA"
         val SEGMENT_LENGTHS = listOf(6, 6, 5, 5, 5)
 
-        private val ACCEPTED_PREFIXES = listOf(PREFIX, "ORATA")
+        /** The prefix of keys already issued under the old name. [parse] accepts it for good. */
+        private const val LEGACY_PREFIX = "UANGKU"
+        private val ACCEPTED_PREFIXES = listOf(PREFIX, LEGACY_PREFIX)
 
         /** Lengths [formatted] can have: a prefix, the segments and a dash before each segment. All ASCII. */
         internal val FORMATTED_LENGTHS = ACCEPTED_PREFIXES.map { prefix -> prefix.length + SEGMENT_LENGTHS.sumOf { it + 1 } }

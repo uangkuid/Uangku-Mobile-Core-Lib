@@ -1,32 +1,30 @@
-# Plan: terima Secret Key `ORATA-` dan `UANGKU-`
+# Plan: Secret Key baru berawalan `ORATA-`
 
-> **Supersede:** plan sebelumnya (test envelope transfer) selesai dan sudah di-merge di PR #11. Isinya ada di
-> `git show 0e1ccd1:plan.md`.
+> **Supersede:** plan sebelumnya (terima `ORATA-` dan `UANGKU-`) selesai dan sudah di-merge di PR #12. Isinya ada di
+> `git show f8710c0:plan.md`.
 
 ## Status
 
-Selesai, menunggu commit dan PR. Tidak ada yang memblokir.
+Dikerjakan. Tidak ada yang memblokir.
 
 ## Context
 
-Produk berganti nama dari Uangku ke Orata. Key baru nanti berawalan `ORATA-`, key yang sudah terbit tetap `UANGKU-`
-selamanya (kontrak: `Uangku-BE/docs/encryption.md` §1). Prefix ikut menjadi input HKDF, jadi key tidak boleh ditulis
-ulang.
+Produk berganti nama dari Uangku ke Orata. Web sudah memakai `@uangku/core-crypto` `0.0.1-snapshot.7.1` yang membaca
+`ORATA-` dan `UANGKU-`, dan aplikasi mobile masih template tanpa login, jadi syarat untuk mulai membuat `ORATA-` sudah
+terpenuhi.
 
-**Sekarang:** `UangkuSecretKey.parse` menolak selain `UANGKU-`, dan `FamilyInvites` hanya menerima blob tersegel
-sepanjang key `UANGKU-`. `ORATA` satu karakter lebih pendek.
+**Sekarang:** `UangkuSecretKey.generate()` membuat `UANGKU-`.
 
-**Target:** kedua prefix diterima apa adanya di Android, iOS, dan Web. `generate()` **tetap** membuat `UANGKU-`:
-semua klien harus bisa membaca `ORATA-` dulu sebelum ada yang membuatnya.
+**Target:** `generate()` membuat `ORATA-`, untuk Account Secret Key dan Family Secret Key. `parse` tetap menerima
+`UANGKU-` selamanya; key lama tidak ditulis ulang karena prefix ikut menjadi input HKDF.
 
 ## Steps
 
-1. `key/UangkuSecretKey.kt`: `parse` menerima kedua prefix; `FORMATTED_LENGTH` menjadi `FORMATTED_LENGTHS`.
-2. `family/FamilyInvite.kt`: `isSealedSecret` menerima kedua panjang.
-3. Test: parse, vektor `authKey` `ORATA-` dari PHP, dan undangan family dengan Secret Key `ORATA-`.
+1. `key/UangkuSecretKey.kt`: `PREFIX` menjadi `ORATA`, `UANGKU` pindah ke `LEGACY_PREFIX` (private).
+2. Test yang memeriksa prefix key baru, dan KDoc di `jsMain`.
 
 Android dan iOS: semuanya `commonMain`, tidak ada `expect/actual` yang berubah.
 
 ## Open questions
 
-- Kapan `generate()` pindah ke `ORATA-`. Itu rilis terpisah, setelah web (dan mobile) yang bisa membaca sudah terpasang.
+- Nilai `UangkuSecretKey.PREFIX` (public) berubah. Tidak ada pemakai lain di repo ini; aplikasi mobile belum memakainya.
