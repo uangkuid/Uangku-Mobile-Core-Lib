@@ -41,7 +41,7 @@ sealed class CryptoException(message: String, cause: Throwable? = null) :
     data class IntegrityCheckFailure(val rootCause: Throwable? = null) :
         CryptoException("Integrity check failed — wrong key or tampered data", rootCause)
 
-    /** Secret key string did not match the expected `UANGKU-…` format. Carries a reason, never the value. */
+    /** Secret key string did not match the expected `UANGKU-…` or `ORATA-…` format. Carries a reason, never the value. */
     data class InvalidSecretKeyFormat(val reason: String) :
         CryptoException("Invalid secret key format: $reason")
 

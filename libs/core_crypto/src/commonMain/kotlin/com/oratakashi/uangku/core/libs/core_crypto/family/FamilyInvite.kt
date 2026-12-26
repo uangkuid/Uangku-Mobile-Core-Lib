@@ -363,7 +363,7 @@ class FamilyInvites(
         /** A container of exactly one formatted Secret Key: GCM keeps the plaintext's length. */
         private fun isSealedSecret(base64: String): Boolean =
             try {
-                SealedData.fromBase64(base64).bytes.size == SealedData.OVERHEAD_BYTES + UangkuSecretKey.FORMATTED_LENGTH
+                SealedData.fromBase64(base64).bytes.size - SealedData.OVERHEAD_BYTES in UangkuSecretKey.FORMATTED_LENGTHS
             } catch (_: CryptoException) {
                 false
             }

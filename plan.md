@@ -1,34 +1,32 @@
-# Plan: test envelope untuk transfer antar wallet
+# Plan: terima Secret Key `ORATA-` dan `UANGKU-`
 
-> **Supersede:** plan sebelumnya (kunci family) selesai dan sudah di-merge di PR #8. Isinya ada di
-> `git show 735b381:plan.md`.
+> **Supersede:** plan sebelumnya (test envelope transfer) selesai dan sudah di-merge di PR #11. Isinya ada di
+> `git show 0e1ccd1:plan.md`.
 
 ## Status
 
-Selesai. Tidak ada yang memblokir.
+Selesai, menunggu commit dan PR. Tidak ada yang memblokir.
 
 ## Context
 
-Uangku-BE menambahkan transfer antar wallet (PR Uangku-BE #254). Satu transfer adalah dua transaksi yang berbagi
-`transfer_id`: sisi `out` di wallet asal dan sisi `in` di wallet tujuan. Setiap sisi punya id transaksi, revisi, dan
-envelope sendiri, disegel ke public key pemilik wallet-nya (user, atau family untuk wallet family).
+Produk berganti nama dari Uangku ke Orata. Key baru nanti berawalan `ORATA-`, key yang sudah terbit tetap `UANGKU-`
+selamanya (kontrak: `Uangku-BE/docs/encryption.md` §1). Prefix ikut menjadi input HKDF, jadi key tidak boleh ditulis
+ulang.
 
-**Sekarang:** `HybridEnvelopeCryptor` sudah cukup untuk ini. Klien memanggil `seal` sekali per sisi dengan
-`EnvelopeContext("transactions", <id transaksi sisi itu>, "amount", <wallet sisi itu>, revisi)`. Belum ada test yang
-menjaga pola dua penerima ini.
+**Sekarang:** `UangkuSecretKey.parse` menolak selain `UANGKU-`, dan `FamilyInvites` hanya menerima blob tersegel
+sepanjang key `UANGKU-`. `ORATA` satu karakter lebih pendek.
 
-**Target:** satu test yang membuktikan bahwa nominal yang sama terbuka di kedua sisi, dan bahwa server yang menukar
-kedua sisi ditolak. API publik tidak berubah, jadi tidak perlu rilis.
+**Target:** kedua prefix diterima apa adanya di Android, iOS, dan Web. `generate()` **tetap** membuat `UANGKU-`:
+semua klien harus bisa membaca `ORATA-` dulu sebelum ada yang membuatnya.
 
 ## Steps
 
-1. **Test** di `commonTest/family/FamilyKeyringTest`: transfer dari wallet personal ke wallet family.
+1. `key/UangkuSecretKey.kt`: `parse` menerima kedua prefix; `FORMATTED_LENGTH` menjadi `FORMATTED_LENGTHS`.
+2. `family/FamilyInvite.kt`: `isSealedSecret` menerima kedua panjang.
+3. Test: parse, vektor `authKey` `ORATA-` dari PHP, dan undangan family dengan Secret Key `ORATA-`.
 
-## Both platforms
-
-Test ada di `commonTest`, jadi berjalan di Android host, JS, dan iOS. Tidak ada kode platform yang berubah.
+Android dan iOS: semuanya `commonMain`, tidak ada `expect/actual` yang berubah.
 
 ## Open questions
 
-- Server tidak bisa memeriksa bahwa nominal kedua sisi sama, dan lib juga tidak: `seal` hanya melihat satu sisi. Klien
-  yang wajib menyegel nominal yang sama (`Uangku-BE/docs/encryption.md`, "Transfer antar wallet").
+- Kapan `generate()` pindah ke `ORATA-`. Itu rilis terpisah, setelah web (dan mobile) yang bisa membaca sudah terpasang.
