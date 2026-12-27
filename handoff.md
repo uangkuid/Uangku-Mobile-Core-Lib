@@ -1,29 +1,30 @@
-# Handoff: Secret Key baru berawalan `ORATA-`
+# Handoff: unlock dengan PIN (`PinUnlock`)
 
-> Handoff sebelumnya (terima kedua prefix, sudah di-merge di PR #12) ada di `git show f8710c0:handoff.md`.
+> Handoff sebelumnya (Secret Key `ORATA-`, sudah di-merge di PR #13) ada di `git show 2dde741:handoff.md`.
 
 ## Which plan, which step
 
-Plan: **`plan.md`**. Branch `feat/orata-generate` dari `dev`. Step 1-2 selesai.
+Plan: **`plan.md`**. Branch `feat/pin-unlock` dari `dev`. Step 1-4 selesai.
 
 ## Done
 
-- `UangkuSecretKey.generate()` membuat `ORATA-`; `parse` menerima `ORATA-` dan `UANGKU-`.
-- Test dan KDoc disesuaikan. Vektor KDF `UANGKU-` tidak diubah.
+- `PinUnlock.seal` / `open` di `commonMain`, terdaftar di `cryptoModule`; `sealPinUnlock` / `openPinUnlock` di API web.
+- Test (termasuk known-answer 600k yang dihitung dengan Python) dan `docs/core_crypto.md`.
 
 ## Not done
 
 - iOS test (butuh macOS).
-- Rilis: merge ke `dev` mempublish snapshot npm, lalu Uangku-FE menaikkan versi `@uangku/core-crypto` dan
-  menyesuaikan test serta teks yang masih mengharapkan `UANGKU-`.
+- Rilis: merge ke `dev` mempublish snapshot npm, lalu Uangku-FE menaikkan versi `@uangku/core-crypto` dan memakai API-nya.
 
 ## Decisions made
 
-- `LEGACY_PREFIX` dibuat `private`; API publik tidak bertambah.
+- `open` memakai `AccountCrypto.completeLogin`, supaya bukti pasangan kunci hanya ada di satu tempat.
+- PIN di-stretch dengan PBKDF2 600k walau `serverSecret` sudah 32 byte: memperlambat tebakan bila blob dan `serverSecret`
+  dua-duanya bocor. PIN 6 digit tetap bisa ditebak dalam kondisi itu (batas yang diterima di §11.1).
 
 ## State of the tree
 
-`testAndroidHostTest` dan `jsNodeTest` dijalankan sebelum commit; hasilnya dicatat di deskripsi PR.
+`testAndroidHostTest` (165) dan `jsNodeTest` (184) lulus.
 
 ## Next action
 

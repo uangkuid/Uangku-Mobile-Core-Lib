@@ -4,6 +4,7 @@ package com.oratakashi.uangku.core.libs.core_crypto.web
 
 import com.oratakashi.uangku.core.libs.core_crypto.account.DefaultAccountCrypto
 import com.oratakashi.uangku.core.libs.core_crypto.account.EncryptedVault
+import com.oratakashi.uangku.core.libs.core_crypto.account.PinUnlock
 import com.oratakashi.uangku.core.libs.core_crypto.account.SaltChallenge
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.RsaOaepCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.cache.LocalCacheKeyring
@@ -66,6 +67,8 @@ class UangkuCrypto {
             symmetricCipher = symmetricCipher,
             minimumIterations = minimumIterations,
         )
+    private val pinUnlock
+        get() = PinUnlock(account, symmetricCipher, iterations = minimumIterations)
     private val hybridEnvelope = HybridEnvelopeCryptor(asymmetricCryptor, symmetricCipher)
     private val cacheKeyring = LocalCacheKeyring(symmetricCipher)
     private val familyKeyring = FamilyKeyring(asymmetricCryptor, hybridEnvelope)
@@ -143,6 +146,42 @@ class UangkuCrypto {
                 prep.destroy()
             }
         }
+
+    /**
+     * Seals the [session]'s unlockKey so this device can unlock with the 6-digit [pin]
+     * (`docs/encryption.md` §11.1). [serverSecretBase64] is the `secret` of `POST /auth/pin/devices`:
+     * use it here and drop it, never store it. Resolves the base64 blob to store, together with the
+     * device `id`, under the app's non-extractable device key. [session] stays valid.
+     *
+     * Enrol only after a password login or after setting the PIN, not after [openPinUnlock]. A PIN
+     * that is not 6 digits or a secret that is not 32 bytes rejects with `INVALID_ARGUMENT`.
+     */
+    fun sealPinUnlock(session: UnlockedSession, pin: String, serverSecretBase64: String): Promise<String> = launch {
+        ensureAlive(session.isDestroyed)
+        pinUnlock.seal(session.core, pin, serverSecretBase64)
+    }
+
+    /**
+     * Unlocks with the PIN: opens the [sealedUnlockKey] of [sealPinUnlock] with [serverSecretBase64] and the
+     * wrapped keys, all from `POST /auth/pin/devices/{id}/unlock`, with the same key checks as [completeLogin].
+     *
+     * The server has already checked the PIN, so `INTEGRITY_CHECK_FAILURE` or `INVALID_CIPHERTEXT_FORMAT`
+     * means the blob is no longer usable: delete it and ask for the password. `KEY_MISMATCH` as in [completeLogin].
+     */
+    fun openPinUnlock(
+        sealedUnlockKey: String,
+        pin: String,
+        serverSecretBase64: String,
+        wrappedPrivateKeyBase64: String,
+        publicKeyBase64: String,
+        wrappedSignPrivateKeyBase64: String,
+        signPublicKeyBase64: String,
+    ): Promise<UnlockedSession> = launch {
+        val vault = EncryptedVault(
+            wrappedPrivateKeyBase64, publicKeyBase64, wrappedSignPrivateKeyBase64, signPublicKeyBase64,
+        )
+        UnlockedSession(pinUnlock.open(sealedUnlockKey, pin, serverSecretBase64, vault))
+    }
 
     /**
      * Changes password and Secret Key while logged in; both keypairs are re-wrapped, data
