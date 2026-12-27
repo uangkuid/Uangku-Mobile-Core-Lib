@@ -2,6 +2,7 @@ package com.oratakashi.uangku.core.libs.core_crypto.di
 
 import com.oratakashi.uangku.core.libs.core_crypto.account.AccountCrypto
 import com.oratakashi.uangku.core.libs.core_crypto.account.DefaultAccountCrypto
+import com.oratakashi.uangku.core.libs.core_crypto.account.PinUnlock
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.AsymmetricCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.RsaOaepCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.AesGcmCipher
@@ -32,6 +33,7 @@ val cryptoModule = module {
     single<AsymmetricCryptor> { RsaOaepCryptor() }
     single { HybridEnvelopeCryptor(get(), get()) }
     single<AccountCrypto> { DefaultAccountCrypto(get(), get(), get()) }
+    single { PinUnlock(get(), get()) }
     single { FamilyKeyring(get(), get()) }
 
     // Need the SecureStorage from secureStorageModule.

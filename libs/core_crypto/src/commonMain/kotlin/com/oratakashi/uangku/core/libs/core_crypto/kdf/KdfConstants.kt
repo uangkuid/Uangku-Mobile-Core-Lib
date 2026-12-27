@@ -18,4 +18,7 @@ internal object KdfConstants {
      * distinct label keeps it independent of the authKey derived from the same unlockKey.
      */
     const val INFO_LOCAL_CACHE_WRAP = "uangku-local-cache-wrap-v1"
+
+    /** Key that seals the unlockKey for unlocking with the PIN (§11.1). Changing it orphans every sealed blob. */
+    const val INFO_PIN_UNLOCK = "uangku-pin-unlock-v1"
 }

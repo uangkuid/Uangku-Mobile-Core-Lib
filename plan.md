@@ -1,30 +1,25 @@
-# Plan: Secret Key baru berawalan `ORATA-`
+# Plan: unlock dengan PIN (`PinUnlock`)
 
-> **Supersede:** plan sebelumnya (terima `ORATA-` dan `UANGKU-`) selesai dan sudah di-merge di PR #12. Isinya ada di
-> `git show f8710c0:plan.md`.
+> **Supersede:** plan Secret Key `ORATA-` sebelumnya sudah selesai dan di-merge di PR #13.
 
 ## Status
 
-Dikerjakan. Tidak ada yang memblokir.
+Dikerjakan. Kontraknya `docs/encryption.md` §11.1 di Uangku-BE (PR uangkuid/Uangku-BE#260).
 
 ## Context
 
-Produk berganti nama dari Uangku ke Orata. Web sudah memakai `@uangku/core-crypto` `0.0.1-snapshot.7.1` yang membaca
-`ORATA-` dan `UANGKU-`, dan aplikasi mobile masih template tanpa login, jadi syarat untuk mulai membuat `ORATA-` sudah
-terpenuhi.
-
-**Sekarang:** `UangkuSecretKey.generate()` membuat `UANGKU-`.
-
-**Target:** `generate()` membuat `ORATA-`, untuk Account Secret Key dan Family Secret Key. `parse` tetap menerima
-`UANGKU-` selamanya; key lama tidak ditulis ulang karena prefix ikut menjadi input HKDF.
+Sesi yang terkunci hanya bisa dibuka dengan password + Secret Key. Backend sekarang bisa menyimpan `secret` 32 byte per
+perangkat dan memberikannya hanya untuk PIN yang benar. Library belum punya cara menyegel `unlockKey` dengan PIN +
+`secret`, dan API web memang tidak mengekspos `unlockKey`.
 
 ## Steps
 
-1. `key/UangkuSecretKey.kt`: `PREFIX` menjadi `ORATA`, `UANGKU` pindah ke `LEGACY_PREFIX` (private).
-2. Test yang memeriksa prefix key baru, dan KDoc di `jsMain`.
-
-Android dan iOS: semuanya `commonMain`, tidak ada `expect/actual` yang berubah.
+1. `account/PinUnlock.kt` (`commonMain`): `seal` dan `open`. `open` memakai `AccountCrypto.completeLogin`, jadi bukti pasangan
+   kunci sama dengan login. Label HKDF baru di `KdfConstants`. Android dan iOS memakai kode yang sama; daftar di `cryptoModule`.
+2. `UangkuCrypto.sealPinUnlock` dan `openPinUnlock` (web).
+3. Test: `PinUnlockTest` (commonTest, termasuk known-answer 600k) dan `UangkuCryptoTest` (jsTest).
+4. `docs/core_crypto.md`.
 
 ## Open questions
 
-- Nilai `UangkuSecretKey.PREFIX` (public) berubah. Tidak ada pemakai lain di repo ini; aplikasi mobile belum memakainya.
+- Mobile boleh tetap memakai Keystore/Keychain + biometrik (§13.1). `PinUnlock` tersedia, tapi tidak wajib.

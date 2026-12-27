@@ -41,6 +41,7 @@ authKey   = base64(HKDF-SHA256(ikm=unlockKey, salt=null, info="uangku-auth-v1", 
 | `envelope/` | `HybridEnvelope`, `HybridEnvelopeCodec`, `HybridEnvelopeCryptor`, `EnvelopeContext`, `EnvelopeSigner` | Envelope v3 `{v,kid,ek,ct,sig}` — `ct` pakai ulang `SealedData` |
 | `identity/` | `KeyFingerprint`, `KeyPinStore`, `KeyTrust` | Fingerprint key orang lain + pin TOFU |
 | `account/` | `AccountCrypto` / `DefaultAccountCrypto` | Facade register/login/change/reset → data class polos |
+| `account/` | `PinUnlock` | Unlock dengan PIN di satu perangkat, lihat "Unlock dengan PIN" |
 | `cache/` | `LocalCacheKeyring`, `CacheKeyMaterial` | Kunci cache lokal terenkripsi (dibungkus turunan unlockKey), lihat "Cache lokal terenkripsi" |
 | `storage/` | `SecureStorage` (interface) | Android Keystore / iOS Keychain (web: belum ada) |
 | `di/` | `cryptoModule` (val), `secureStorageModule` (expect) | Koin — di source set `mobileMain` (Android + iOS saja) |
@@ -99,6 +100,27 @@ sig = ECDSA-P256(signPriv, "uangku-sig-v3" ‖ 0x00 ‖ lp(aad) ‖ lp(kid) ‖ 
 - `changeCredentials(session, …)` — re-wrap kedua private key lama, **data preserved**, fingerprint tetap.
 - `resetCredentials(…)` — kedua keypair baru, **data lama tak terbaca** (batasan E2EE jujur); fingerprint
   berubah, jadi pemegang pin lain akan melihat `Changed`.
+
+## Unlock dengan PIN (`PinUnlock`)
+
+Kontrak: `docs/encryption.md` §11.1 di Uangku-BE. Perangkat menyimpan `unlockKey` tersegel; `serverSecret` (32 byte acak per
+perangkat) hanya diberikan server untuk PIN yang benar.
+
+```
+pinKey = PBKDF2-SHA256(pin, salt = serverSecret, 600k, 32)
+key    = HKDF-SHA256(ikm = serverSecret ‖ pinKey, salt = null, info = "uangku-pin-unlock-v1", 32)
+sealed = SealedData(AES-GCM(key, unlockKey))                                // disimpan di perangkat
+```
+
+- `seal(session, pin, serverSecret)` → blob base64. `open(sealed, pin, serverSecret, EncryptedVault)` → `UnlockedSession`,
+  dengan bukti pasangan kunci yang sama seperti `completeLogin`.
+- **Jangan simpan `serverSecret`.** Bersama blob, yang tersisa hanya menebak PIN.
+- PIN harus 6 digit ASCII dan `serverSecret` 32 byte; selain itu `IllegalArgumentException`.
+- PIN sudah dicek server sebelum `open`. Jadi `IntegrityCheckFailure` berarti blob tidak bisa dipakai lagi (rusak, atau
+  kredensial sudah diganti): hapus blob dan minta password.
+- Mengubah label, urutan, atau iterasi membuat semua blob tersimpan tidak bisa dibuka; dijaga oleh known-answer di
+  `PinUnlockTest`.
+- Mobile boleh memakai Keystore/Keychain + biometrik (§13.1); `PinUnlock` terdaftar di `cryptoModule` bila dibutuhkan.
 
 ## Family key (`family/FamilyKeyring`)
 
@@ -424,6 +446,10 @@ try {
   `KEY_MISMATCH`, `WEAK_KDF_PARAMETERS`, `UNTRUSTED_KEY`, `SIGNATURE_INVALID`, `INVALID_ENVELOPE_CONTEXT`,
   `SESSION_DESTROYED`, `INVALID_ARGUMENT`, `UNKNOWN`. Pesan tidak memuat password/kunci/plaintext;
   `cause` sengaja tidak dilampirkan.
+- Unlock dengan PIN: `sealPinUnlock(session, pin, secret)` → blob, setelah `POST /auth/pin/devices`;
+  `openPinUnlock(blob, pin, secret, wrappedPrivateKey, publicKey, wrappedSignPrivateKey, signPublicKey)` →
+  `UnlockedSession`, dengan respons `POST /auth/pin/devices/{id}/unlock`. `INTEGRITY_CHECK_FAILURE` atau
+  `INVALID_CIPHERTEXT_FORMAT` → hapus blob, minta password.
 - `keyFingerprint(publicKeyBase64, signPublicKeyBase64)` → `{ safetyNumber, qrPayload }` untuk verifikasi
   key orang lain. Web tidak punya pin store aman; app menyimpan hasil verifikasinya sendiri.
 - Envelope: `sealEnvelope(session, userId, recipientPublicKey, context, plaintext)`,
@@ -453,9 +479,10 @@ Key di `RegistrationResult`. Tab browser adalah wadah kunci yang lebih lemah dar
 pendekkan umur session.
 
 **Session web (Phase 1, ala 1Password).** `SecureStorage` web belum ada, dan `secureStorageModule`
-tidak tersedia di JS. unlockKey dan private key **tidak pernah** disimpan di browser. FE hanya
-menyimpan **Secret Key** (opsi "ingat di perangkat ini"; mode perangkat publik = tidak disimpan),
-lalu meminta password setiap reload. Ini sesuai tujuan 2SKD: Secret Key melindungi dari kebocoran
+tidak tersedia di JS. Private key **tidak pernah** disimpan di browser, dan `unlockKey` hanya disimpan
+tersegel oleh `sealPinUnlock`, di bawah device key non-extractable. FE menyimpan **Secret Key** (opsi
+"ingat di perangkat ini"; mode perangkat publik = tidak disimpan), lalu meminta password, atau PIN bila
+perangkat terdaftar, setiap reload. Ini sesuai tujuan 2SKD: Secret Key melindungi dari kebocoran
 server, bukan dari perangkat yang disusupi. Persistensi session ala Proton (`ClientKey` di server)
 ditunda ke phase berikutnya.
 

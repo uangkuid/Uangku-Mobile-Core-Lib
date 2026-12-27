@@ -96,6 +96,29 @@ class UangkuCryptoTest {
     }
 
     @Test
+    fun pin_unlock_round_trip_and_error_codes() = runTest(timeout = timeout) {
+        val reg = crypto.prepareRegistration("correcthorse", null, iterations).await()
+        val secret = EncodingUtils.encodeBase64(ByteArray(32) { it.toByte() })
+        fun unlock(blob: String, pin: String) = crypto.openPinUnlock(
+            blob, pin, secret,
+            reg.wrappedPrivateKeyBase64, reg.publicKeyBase64, reg.wrappedSignPrivateKeyBase64, reg.signPublicKeyBase64,
+        )
+
+        val blob = crypto.sealPinUnlock(reg.session, "123456", secret).await()
+        val envelope = seal(reg.session, "150000").await()
+        reg.session.destroy()
+
+        val session = unlock(blob, "123456").await()
+        assertEquals("150000", open(session, envelope, session.signPublicKeyBase64).await())
+
+        assertEquals("INTEGRITY_CHECK_FAILURE", rejectionOf(unlock(blob, "654321")).code)
+        assertEquals("INVALID_CIPHERTEXT_FORMAT", rejectionOf(unlock("broken", "123456")).code)
+        assertEquals("INVALID_ARGUMENT", rejectionOf(unlock(blob, "12345")).code)
+        assertEquals("SESSION_DESTROYED", rejectionOf(crypto.sealPinUnlock(reg.session, "123456", secret)).code)
+        session.destroy()
+    }
+
+    @Test
     fun wrong_password_rejects_with_integrity_code_and_no_secret_in_message() = runTest(timeout = timeout) {
         val reg = crypto.prepareRegistration("rightpass", null, iterations).await()
         val start = crypto.prepareLogin("wrongpass", reg.secretKey, reg.saltBase64, iterations).await()
