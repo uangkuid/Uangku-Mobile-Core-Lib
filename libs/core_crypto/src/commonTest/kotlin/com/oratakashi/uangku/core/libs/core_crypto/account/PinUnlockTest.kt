@@ -97,6 +97,14 @@ class PinUnlockTest {
      * device loses its PIN unlock.
      */
     @Test
+    fun a_destroyed_session_cannot_be_sealed() = runTest {
+        val session = register().session
+        session.destroy()
+
+        assertFailsWith<IllegalStateException> { pinUnlock.seal(session, "123456", secretOf { it }) }
+    }
+
+    @Test
     fun the_key_matches_the_known_answer_at_the_real_iteration_count() = runTest {
         val key = PinUnlock(account, cipher).deriveKey(pin, secret)
 

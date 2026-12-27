@@ -449,7 +449,8 @@ try {
 - Unlock dengan PIN: `sealPinUnlock(session, pin, secret)` → blob, setelah `POST /auth/pin/devices`;
   `openPinUnlock(blob, pin, secret, wrappedPrivateKey, publicKey, wrappedSignPrivateKey, signPublicKey)` →
   `UnlockedSession`, dengan respons `POST /auth/pin/devices/{id}/unlock`. `INTEGRITY_CHECK_FAILURE` atau
-  `INVALID_CIPHERTEXT_FORMAT` → hapus blob, minta password.
+  `INVALID_CIPHERTEXT_FORMAT` → hapus blob, minta password. Blob hanya tersegel dengan PIN dan `secret`; sebelum
+  menyimpannya, **app** membungkusnya lagi dengan device key non-extractable miliknya sendiri.
 - `keyFingerprint(publicKeyBase64, signPublicKeyBase64)` → `{ safetyNumber, qrPayload }` untuk verifikasi
   key orang lain. Web tidak punya pin store aman; app menyimpan hasil verifikasinya sendiri.
 - Envelope: `sealEnvelope(session, userId, recipientPublicKey, context, plaintext)`,
@@ -480,7 +481,8 @@ pendekkan umur session.
 
 **Session web (Phase 1, ala 1Password).** `SecureStorage` web belum ada, dan `secureStorageModule`
 tidak tersedia di JS. Private key **tidak pernah** disimpan di browser, dan `unlockKey` hanya disimpan
-tersegel oleh `sealPinUnlock`, di bawah device key non-extractable. FE menyimpan **Secret Key** (opsi
+tersegel oleh `sealPinUnlock` (PIN + `secret` server), yang lalu dibungkus lagi oleh FE dengan device key
+non-extractable miliknya; library tidak mengelola device key itu. FE menyimpan **Secret Key** (opsi
 "ingat di perangkat ini"; mode perangkat publik = tidak disimpan), lalu meminta password, atau PIN bila
 perangkat terdaftar, setiap reload. Ini sesuai tujuan 2SKD: Secret Key melindungi dari kebocoran
 server, bukan dari perangkat yang disusupi. Persistensi session ala Proton (`ClientKey` di server)

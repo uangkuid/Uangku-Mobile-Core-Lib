@@ -49,11 +49,14 @@ class PinUnlock(
      */
     suspend fun seal(session: UnlockedSession, pin: String, serverSecretBase64: String): String {
         val key = deriveKey(pin, serverSecretBase64)
-        val unlockKey = session.unlockKey.copyBytes()
         try {
-            return symmetricCipher.seal(key, unlockKey).toBase64()
+            val unlockKey = session.unlockKey.copyBytes()
+            try {
+                return symmetricCipher.seal(key, unlockKey).toBase64()
+            } finally {
+                unlockKey.fill(0)
+            }
         } finally {
-            unlockKey.fill(0)
             key.destroy()
         }
     }
@@ -93,12 +96,17 @@ class PinUnlock(
     internal suspend fun deriveKey(pin: String, serverSecretBase64: String): SecretBytes {
         require(PIN_PATTERN.matches(pin)) { "The PIN must be 6 digits" }
         val serverSecret = EncodingUtils.decodeBase64(serverSecretBase64)
-        require(serverSecret.size == SERVER_SECRET_SIZE_BYTES) { "The server secret must be 32 bytes" }
-
-        val pinKey = derivePinKey(pin, serverSecret)
-        val keyMaterial = SecretBytes.wrap(serverSecret + pinKey)
-        serverSecret.fill(0)
-        pinKey.fill(0)
+        val keyMaterial = try {
+            require(serverSecret.size == SERVER_SECRET_SIZE_BYTES) { "The server secret must be 32 bytes" }
+            val pinKey = derivePinKey(pin, serverSecret)
+            try {
+                SecretBytes.wrap(serverSecret + pinKey)
+            } finally {
+                pinKey.fill(0)
+            }
+        } finally {
+            serverSecret.fill(0)
+        }
         try {
             return WrapKeys.derive(keyMaterial, KdfConstants.INFO_PIN_UNLOCK, provider)
         } finally {
