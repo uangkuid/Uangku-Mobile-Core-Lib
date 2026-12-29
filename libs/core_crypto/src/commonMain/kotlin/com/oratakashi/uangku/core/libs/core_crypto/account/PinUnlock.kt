@@ -45,12 +45,16 @@ class PinUnlock(
      * Seals the [session]'s unlockKey for this device. Returns the base64 container to store.
      *
      * @param serverSecretBase64 the `secret` of `POST /auth/pin/devices`.
-     * @throws IllegalArgumentException if [pin] is not 6 digits or the secret is not 32 bytes.
+     * @throws IllegalArgumentException if [pin] is not 6 digits, the secret is not 32 bytes, or
+     *   [session] has no unlockKey because it was unlocked with a passkey ([PasskeyUnlock]).
      */
     suspend fun seal(session: UnlockedSession, pin: String, serverSecretBase64: String): String {
+        val sessionUnlockKey = requireNotNull(session.unlockKey) {
+            "A session unlocked with a passkey has no unlockKey to seal; unlock with the password first"
+        }
         val key = deriveKey(pin, serverSecretBase64)
         try {
-            val unlockKey = session.unlockKey.copyBytes()
+            val unlockKey = sessionUnlockKey.copyBytes()
             try {
                 return symmetricCipher.seal(key, unlockKey).toBase64()
             } finally {

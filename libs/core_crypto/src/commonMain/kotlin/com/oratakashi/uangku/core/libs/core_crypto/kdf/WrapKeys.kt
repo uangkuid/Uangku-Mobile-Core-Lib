@@ -10,17 +10,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * `HKDF-SHA256(ikm = unlockKey, salt = ∅, info, L = 32)`: one key per purpose from the unlockKey,
- * each independent of the authKey derived from the same unlockKey.
+ * `HKDF-SHA256(ikm = secret, salt = ∅, info, L = 32)`: one key per purpose from a high-entropy
+ * secret (the unlockKey, a passkey's PRF output, ...), each independent of the others.
  */
 internal object WrapKeys {
 
     suspend fun derive(
-        unlockKey: SecretBytes,
+        secret: SecretBytes,
         info: String,
         provider: CryptographyProvider = CryptographyProvider.Default,
     ): SecretBytes = withContext(Dispatchers.Default) {
-        val ikm = unlockKey.copyBytes()
+        val ikm = secret.copyBytes()
         try {
             SecretBytes.wrap(
                 provider.get(HKDF).secretDerivation(
@@ -38,8 +38,8 @@ internal object WrapKeys {
     }
 
     /** Runs [block] with the derived key and zeroizes it afterwards. */
-    suspend fun <T> with(unlockKey: SecretBytes, info: String, block: suspend (SecretBytes) -> T): T {
-        val key = derive(unlockKey, info)
+    suspend fun <T> with(secret: SecretBytes, info: String, block: suspend (SecretBytes) -> T): T {
+        val key = derive(secret, info)
         try {
             return block(key)
         } finally {

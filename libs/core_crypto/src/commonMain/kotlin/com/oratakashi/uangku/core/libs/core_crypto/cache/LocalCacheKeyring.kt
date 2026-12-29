@@ -20,13 +20,16 @@ class CacheKeyMaterial(val cacheKey: SecretBytes, val wrappedCacheKeyBase64: Str
  *
  * ```
  * cacheKey = random(32)
- * wrapKey  = HKDF-SHA256(ikm=unlockKey, salt=null, info="uangku-local-cache-wrap-v1", 32)
+ * wrapKey  = HKDF-SHA256(ikm=signPrivateKeyDer, salt=null, info="uangku-local-cache-wrap-v2", 32)
  * wrapped  = SealedData(AES-GCM(wrapKey, cacheKey))
  * ```
  *
- * The cache key is random rather than derived straight from the unlockKey so that a credential
- * change only re-wraps it ([rewrap]) instead of re-encrypting the whole cache — the same pattern
- * as `wrapped_private_key`. Data is then sealed with the cache key through [SymmetricCipher],
+ * The signing private key is the same however the account was unlocked (password, PIN or passkey), so
+ * a cache made in one session opens in the next, also after a credential change. A credential reset
+ * makes new keys and orphans the cache, and so did the move from `v1` (derived from the unlockKey):
+ * delete a cache that does not open and fill it again from the server.
+ *
+ * Data is then sealed with the cache key through [SymmetricCipher],
  * reusing the [SealedData] container (no AAD: callers that store several chunks must bind a chunk
  * identifier inside the plaintext and check it after opening, or chunks can be swapped on disk).
  *
@@ -37,7 +40,7 @@ class LocalCacheKeyring(
     private val provider: CryptographyProvider = CryptographyProvider.Default,
 ) {
 
-    /** Generates a new cache key and wraps it under [session]'s unlockKey. */
+    /** Generates a new cache key and wraps it for [session]'s account. */
     suspend fun create(session: UnlockedSession): CacheKeyMaterial {
         val cacheKey = SecretBytes.wrap(CryptographyRandom.nextBytes(CACHE_KEY_SIZE))
         return CacheKeyMaterial(cacheKey, rewrap(cacheKey, session))
@@ -45,20 +48,20 @@ class LocalCacheKeyring(
 
     /**
      * Unwraps a stored cache key.
-     * @throws CryptoException.IntegrityCheckFailure if [session] is not the one (or a successor
-     *   via [rewrap]) that wrapped it.
+     * @throws CryptoException.IntegrityCheckFailure if it was wrapped for another account, before a
+     *   credential reset, or by a version that derived the wrap key from the unlockKey.
      */
     suspend fun open(session: UnlockedSession, wrappedCacheKeyBase64: String): SecretBytes =
         withWrapKey(session) { wrapKey ->
             SecretBytes.wrap(symmetricCipher.open(wrapKey, SealedData.fromBase64(wrappedCacheKeyBase64)))
         }
 
-    /** Wraps [cacheKey] under [session]'s unlockKey. Use after a credential change. */
+    /** Wraps [cacheKey] for [session]'s account. */
     suspend fun rewrap(cacheKey: SecretBytes, session: UnlockedSession): String =
         withWrapKey(session) { wrapKey -> symmetricCipher.seal(wrapKey, cacheKey.copyBytes()).toBase64() }
 
     private suspend fun <T> withWrapKey(session: UnlockedSession, block: suspend (SecretBytes) -> T): T {
-        val wrapKey = WrapKeys.derive(session.unlockKey, KdfConstants.INFO_LOCAL_CACHE_WRAP, provider)
+        val wrapKey = WrapKeys.derive(session.signPrivateKeyDer, KdfConstants.INFO_LOCAL_CACHE_WRAP, provider)
         try {
             return block(wrapKey)
         } finally {

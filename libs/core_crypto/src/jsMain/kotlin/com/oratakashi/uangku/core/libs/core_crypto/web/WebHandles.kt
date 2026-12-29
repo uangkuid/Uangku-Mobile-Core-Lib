@@ -10,8 +10,8 @@ import com.oratakashi.uangku.core.libs.core_crypto.account.LoginPreparation as C
 import com.oratakashi.uangku.core.libs.core_crypto.account.UnlockedSession as CoreUnlockedSession
 
 /**
- * Opaque handle to an unlocked account (unlockKey + RSA private key) living inside the Kotlin
- * heap. TypeScript sees no fields — only [destroy] and [isDestroyed] — so the secrets never cross
+ * Opaque handle to an unlocked account (private keys, and the unlockKey if it has one) living inside the Kotlin
+ * heap. TypeScript sees only the public keys and its state, so the secrets never cross
  * into JS as values. Pass it back into [UangkuCrypto] methods.
  *
  * **Zeroization limits on JS:** [destroy] overwrites the Kotlin `ByteArray`s with zeros, but
@@ -24,7 +24,14 @@ class UnlockedSession internal constructor(internal val core: CoreUnlockedSessio
 
     /** True once [destroy] has run; every method receiving this handle will then reject. */
     val isDestroyed: Boolean
-        get() = core.unlockKey.isDestroyed || core.privateKeyPem.isDestroyed || core.signPrivateKeyDer.isDestroyed
+        get() = core.unlockKey?.isDestroyed == true ||
+            core.privateKeyPem.isDestroyed || core.signPrivateKeyDer.isDestroyed
+
+    /**
+     * Whether [UangkuCrypto.sealPinUnlock] accepts this session. False after
+     * [UangkuCrypto.openPasskeyUnlock], which has no unlockKey to seal, and once destroyed.
+     */
+    val canSealPin: Boolean get() = core.unlockKey != null && !isDestroyed
 
     /**
      * The account's own public key (`base64(PEM SPKI)`), verified against the private key at

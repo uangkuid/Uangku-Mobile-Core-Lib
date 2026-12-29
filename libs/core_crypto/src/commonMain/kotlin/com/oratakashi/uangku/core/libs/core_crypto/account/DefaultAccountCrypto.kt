@@ -3,8 +3,6 @@ package com.oratakashi.uangku.core.libs.core_crypto.account
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.AsymmetricCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.EcdsaSigner
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.SigningKeyPairMaterial
-import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.isKeyPair
-import com.oratakashi.uangku.core.libs.core_crypto.cipher.SealedData
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.SymmetricCipher
 import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
 import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
@@ -36,6 +34,8 @@ class DefaultAccountCrypto(
     private val minimumIterations: Int = KdfParameters.MIN_ITERATIONS,
     private val signer: EcdsaSigner = EcdsaSigner(),
 ) : AccountCrypto {
+
+    private val vaultOpener = VaultOpener(asymmetricCryptor, symmetricCipher, signer)
 
     override suspend fun prepareRegistration(
         password: String,
@@ -78,31 +78,10 @@ class DefaultAccountCrypto(
         return LoginPreparation(credentials.authKey, credentials.unlockKey)
     }
 
-    override suspend fun completeLogin(preparation: LoginPreparation, vault: EncryptedVault): UnlockedSession {
-        val privatePem = SecretBytes.wrap(
-            symmetricCipher.open(preparation.unlockKey, SealedData.fromBase64(vault.wrappedPrivateKeyBase64)),
-        )
-        val signPrivateDer = try {
-            WrapKeys.with(preparation.unlockKey, KdfConstants.INFO_SIGN_WRAP) { wrapKey ->
-                SecretBytes.wrap(symmetricCipher.open(wrapKey, SealedData.fromBase64(vault.wrappedSignPrivateKeyBase64)))
-            }
-        } catch (e: Throwable) {
-            privatePem.destroy()
-            throw e
+    override suspend fun completeLogin(preparation: LoginPreparation, vault: EncryptedVault): UnlockedSession =
+        WrapKeys.with(preparation.unlockKey, KdfConstants.INFO_SIGN_WRAP) { signWrapKey ->
+            vaultOpener.open(preparation.unlockKey, signWrapKey, vault, unlockKey = preparation.unlockKey)
         }
-        try {
-            assertKeyPair(vault.publicKeyBase64, privatePem)
-            assertSigningKeyPair(vault.signPublicKeyBase64, signPrivateDer)
-        } catch (e: CryptoException.KeyMismatch) {
-            privatePem.destroy()
-            signPrivateDer.destroy()
-            throw e
-        }
-        return UnlockedSession(
-            preparation.unlockKey, privatePem, vault.publicKeyBase64,
-            signPrivateDer, vault.signPublicKeyBase64,
-        )
-    }
 
     override suspend fun changeCredentials(
         session: UnlockedSession,
@@ -170,29 +149,5 @@ class DefaultAccountCrypto(
         }
     }
 
-    /**
-     * Proves [publicKeyBase64] is the public half of [privateKeyPem]: a random challenge sealed to
-     * the public key must come back intact through the private key. A key that does not parse
-     * counts as a mismatch too.
-     */
-    private suspend fun assertKeyPair(publicKeyBase64: String, privateKeyPem: SecretBytes) {
-        if (!asymmetricCryptor.isKeyPair(publicKeyBase64, privateKeyPem)) throw CryptoException.KeyMismatch
-    }
-
-    /** Same proof for the signing pair: a signature over a random challenge must verify. */
-    private suspend fun assertSigningKeyPair(signPublicKeyBase64: String, signPrivateKeyDer: SecretBytes) {
-        val challenge = CryptographyRandom.nextBytes(CHALLENGE_SIZE_BYTES)
-        val matches = try {
-            signer.verify(signPublicKeyBase64, challenge, signer.sign(signPrivateKeyDer, challenge))
-        } catch (_: CryptoException) {
-            false
-        }
-        if (!matches) throw CryptoException.KeyMismatch
-    }
-
     private fun randomSalt(): ByteArray = CryptographyRandom.nextBytes(KdfParameters.SALT_SIZE_BYTES)
-
-    private companion object {
-        const val CHALLENGE_SIZE_BYTES = 32
-    }
 }

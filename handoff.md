@@ -1,31 +1,36 @@
-# Handoff: unlock dengan PIN (`PinUnlock`)
+# Handoff: unlock dengan passkey (`PasskeyUnlock`)
 
-> Handoff sebelumnya (Secret Key `ORATA-`, sudah di-merge di PR #13) ada di `git show 2dde741:handoff.md`.
+> Handoff sebelumnya (unlock dengan PIN, sudah di-merge di PR #14 dan #15) ada di `git show 34f4eea:handoff.md`.
 
 ## Which plan, which step
 
-Plan: **`plan.md`**. Branch `feat/pin-unlock` dari `dev`. Step 1-4 selesai.
+Plan: **`plan.md`**. Branch `feat/passkey` dari `dev`. Step 1-5 selesai.
 
 ## Done
 
-- `PinUnlock.seal` / `open` di `commonMain`, terdaftar di `cryptoModule`; `sealPinUnlock` / `openPinUnlock` di API web.
-- Test (termasuk known-answer 600k yang dihitung dengan Python) dan `docs/core_crypto.md`.
+- `PasskeyUnlock.seal` / `open` / `prfInput()` di `commonMain`, terdaftar di `cryptoModule`. `VaultOpener` kini satu-satunya
+  tempat membuka vault dan membuktikan pasangan kunci; `completeLogin` memakainya juga.
+- `UnlockedSession.unlockKey` nullable; `PinUnlock.seal` menolak session tanpa `unlockKey`.
+- `LocalCacheKeyring` memakai private key signing (`uangku-local-cache-wrap-v2`).
+- Web: `passkeyPrfInput`, `sealPasskeyUnlock`, `openPasskeyUnlock`, `session.canSealPin`.
+- Test Set G dari Uangku-BE, dan `docs/core_crypto.md`.
 
 ## Not done
 
-- iOS test (butuh macOS).
-- Rilis: merge ke `dev` mempublish snapshot npm, lalu Uangku-FE menaikkan versi `@uangku/core-crypto` dan memakai API-nya.
+- Test iOS (butuh macOS, jalan di CI). Kompilasi `iosArm64` sudah lolos di Linux.
+- Rilis: merge ke `dev` mempublish snapshot npm, lalu Uangku-FE menaikkan versi `@uangku/core-crypto`.
 
 ## Decisions made
 
-- `open` memakai `AccountCrypto.completeLogin`, supaya bukti pasangan kunci hanya ada di satu tempat.
-- PIN di-stretch dengan PBKDF2 600k walau `serverSecret` sudah 32 byte: memperlambat tebakan bila blob dan `serverSecret`
-  dua-duanya bocor. PIN 6 digit tetap bisa ditebak dalam kondisi itu (batas yang diterima di §11.1).
+- `prfOutput` dinolkan setelah dipakai, dan array yang semuanya nol ditolak: memakai ulang array itu untuk `seal` akan
+  membungkus private key dengan kunci yang diketahui siapa pun.
+- Di web, `prfOutput` disalin dan dinolkan saat fungsi dipanggil, sebelum promise jalan.
+- `sealPinUnlock` pada session passkey memakai kode `INVALID_ARGUMENT` yang sudah ada; app mengecek `canSealPin` dulu.
 
 ## State of the tree
 
-`testAndroidHostTest` (165) dan `jsNodeTest` (184) lulus.
+`testAndroidHostTest` (177) dan `jsNodeTest` (198) lulus; paket npm ter-build.
 
 ## Next action
 
-Merge PR ke `dev`, lalu naikkan versi di Uangku-FE.
+Review dan merge PR ke `dev`, lalu naikkan versi di Uangku-FE.
