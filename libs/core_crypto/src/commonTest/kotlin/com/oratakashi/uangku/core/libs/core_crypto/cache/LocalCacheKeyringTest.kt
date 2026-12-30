@@ -4,10 +4,9 @@ import com.oratakashi.uangku.core.libs.core_crypto.account.DefaultAccountCrypto
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.RsaOaepCryptor
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.AesGcmCipher
 import com.oratakashi.uangku.core.libs.core_crypto.cipher.SealedData
-import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
 import com.oratakashi.uangku.core.libs.core_crypto.exception.CryptoException
-import com.oratakashi.uangku.core.libs.core_crypto.kdf.KdfConstants
 import com.oratakashi.uangku.core.libs.core_crypto.kdf.Pbkdf2HkdfKeyDerivationEngine
+import com.oratakashi.uangku.core.libs.core_crypto.kdf.WrapKeys
 import com.oratakashi.uangku.core.libs.core_crypto.key.SecretBytes
 import com.oratakashi.uangku.core.libs.core_crypto.key.UangkuSecretKey
 import dev.whyoleg.cryptography.BinarySize.Companion.bits
@@ -19,7 +18,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 
 /**
  * Device-local cache key lifecycle. Runs at 1000 iterations for speed, like AccountCryptoFlowTest.
@@ -52,7 +51,7 @@ class LocalCacheKeyringTest {
     }
 
     @Test
-    fun change_credentials_rewrap_keeps_the_cache_key_and_retires_the_old_wrap() = runTest {
+    fun the_cache_key_opens_after_change_credentials_with_or_without_a_rewrap() = runTest {
         val reg = register("old")
         val material = keyring.create(reg.session)
         val sealedChunk = cipher.seal(material.cacheKey, "chunk".encodeToByteArray()).toBase64()
@@ -63,9 +62,9 @@ class LocalCacheKeyringTest {
         val reopened = keyring.open(change.session, rewrapped)
         assertContentEquals(material.cacheKey.copyBytes(), reopened.copyBytes())
         assertEquals("chunk", cipher.open(reopened, SealedData.fromBase64(sealedChunk)).decodeToString())
-        assertFailsWith<CryptoException.IntegrityCheckFailure> {
-            keyring.open(change.session, material.wrappedCacheKeyBase64)
-        }
+        assertContentEquals(
+            material.cacheKey.copyBytes(), keyring.open(change.session, material.wrappedCacheKeyBase64).copyBytes(),
+        )
     }
 
     @Test
@@ -78,11 +77,11 @@ class LocalCacheKeyringTest {
     }
 
     /**
-     * Pins the documented derivation (HKDF-SHA256, salt=null, info=uangku-local-cache-wrap-v1) and
-     * proves it is domain-separated from the authKey derived from the same unlockKey.
+     * Pins the documented derivation: HKDF-SHA256 over the signing private key, salt=null,
+     * info=uangku-local-cache-wrap-v2.
      */
     @Test
-    fun wrap_key_follows_the_documented_derivation_and_differs_from_auth_key() = runTest {
+    fun wrap_key_follows_the_documented_derivation() = runTest {
         val session = register().session
         val material = keyring.create(session)
 
@@ -90,13 +89,20 @@ class LocalCacheKeyringTest {
             digest = SHA256,
             outputSize = 256.bits,
             salt = null,
-            info = KdfConstants.INFO_LOCAL_CACHE_WRAP.encodeToByteArray(),
-        ).deriveSecretToByteArray(session.unlockKey.copyBytes())
+            info = "uangku-local-cache-wrap-v2".encodeToByteArray(),
+        ).deriveSecretToByteArray(session.signPrivateKeyDer.copyBytes())
 
         val unwrapped = cipher.open(SecretBytes.wrap(wrapKey.copyOf()), SealedData.fromBase64(material.wrappedCacheKeyBase64))
         assertContentEquals(material.cacheKey.copyBytes(), unwrapped)
+    }
 
-        val authKeyBytes = EncodingUtils.decodeBase64(engine.deriveAuthKey(session.unlockKey))
-        assertFalse(wrapKey.contentEquals(authKeyBytes), "cache wrap key must not equal the authKey")
+    /** Caches from before the wrap key moved to the signing key fail cleanly, so the app rebuilds them. */
+    @Test
+    fun a_cache_key_wrapped_by_v1_does_not_open() = runTest {
+        val session = register().session
+        val v1WrapKey = WrapKeys.derive(assertNotNull(session.unlockKey), "uangku-local-cache-wrap-v1")
+        val wrapped = cipher.seal(v1WrapKey, ByteArray(32) { it.toByte() }).toBase64()
+
+        assertFailsWith<CryptoException.IntegrityCheckFailure> { keyring.open(session, wrapped) }
     }
 }

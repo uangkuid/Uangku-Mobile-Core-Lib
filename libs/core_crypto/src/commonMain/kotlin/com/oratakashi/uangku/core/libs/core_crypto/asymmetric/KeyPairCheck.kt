@@ -19,3 +19,13 @@ internal suspend fun AsymmetricCryptor.isKeyPair(publicKeyBase64: String, privat
         false
     }
 }
+
+/** Same proof for a signing pair: a signature over a random challenge must verify. */
+internal suspend fun EcdsaSigner.isKeyPair(signPublicKeyBase64: String, signPrivateKeyDer: SecretBytes): Boolean {
+    val challenge = CryptographyRandom.nextBytes(CHALLENGE_SIZE_BYTES)
+    return try {
+        verify(signPublicKeyBase64, challenge, sign(signPrivateKeyDer, challenge))
+    } catch (_: CryptoException) {
+        false
+    }
+}

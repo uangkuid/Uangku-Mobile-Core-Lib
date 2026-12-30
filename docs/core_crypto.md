@@ -42,7 +42,8 @@ authKey   = base64(HKDF-SHA256(ikm=unlockKey, salt=null, info="uangku-auth-v1", 
 | `identity/` | `KeyFingerprint`, `KeyPinStore`, `KeyTrust` | Fingerprint key orang lain + pin TOFU |
 | `account/` | `AccountCrypto` / `DefaultAccountCrypto` | Facade register/login/change/reset → data class polos |
 | `account/` | `PinUnlock` | Unlock dengan PIN di satu perangkat, lihat "Unlock dengan PIN" |
-| `cache/` | `LocalCacheKeyring`, `CacheKeyMaterial` | Kunci cache lokal terenkripsi (dibungkus turunan unlockKey), lihat "Cache lokal terenkripsi" |
+| `account/` | `PasskeyUnlock`, `PasskeyWraps` | Unlock dan login dengan passkey, lihat "Unlock dengan passkey" |
+| `cache/` | `LocalCacheKeyring`, `CacheKeyMaterial` | Kunci cache lokal terenkripsi (dibungkus turunan private key signing), lihat "Cache lokal terenkripsi" |
 | `storage/` | `SecureStorage` (interface) | Android Keystore / iOS Keychain (web: belum ada) |
 | `di/` | `cryptoModule` (val), `secureStorageModule` (expect) | Koin — di source set `mobileMain` (Android + iOS saja) |
 | `web/` (`jsMain`) | `UangkuCrypto`, `UnlockedSession`, `LoginPreparation`, `UangkuCryptoError` | Facade TypeScript, lihat "Web (Kotlin/JS)" |
@@ -121,6 +122,29 @@ sealed = SealedData(AES-GCM(key, unlockKey))                                // d
 - Mengubah label, urutan, atau iterasi membuat semua blob tersimpan tidak bisa dibuka; dijaga oleh known-answer di
   `PinUnlockTest`.
 - Mobile boleh memakai Keystore/Keychain + biometrik (§13.1); `PinUnlock` terdaftar di `cryptoModule` bila dibutuhkan.
+
+## Unlock dengan passkey (`PasskeyUnlock`)
+
+Kontrak: `docs/encryption.md` §11.2 di Uangku-BE. Passkey menghasilkan `prfOutput` (ekstensi PRF WebAuthn) yang tidak
+pernah keluar dari perangkat; server menyimpan kedua private key yang dibungkus dengan turunannya.
+
+```
+prfInput  = utf8("uangku-passkey-prf-v1")                                    // PasskeyUnlock.prfInput(), sama untuk semua user
+wrapKey   = HKDF-SHA256(prfOutput, salt = null, info = "uangku-passkey-wrap-v1", 32)
+signKey   = HKDF-SHA256(prfOutput, salt = null, info = "uangku-passkey-sign-wrap-v1", 32)
+wrapped_private_key      = SealedData(AES-GCM(wrapKey, RSA private key PEM))
+wrapped_sign_private_key = SealedData(AES-GCM(signKey, signing private key DER))
+```
+
+- `seal(session, prfOutput)` → `PasskeyWraps` untuk `POST /user/passkeys`. `open(prfOutput, EncryptedVault)` →
+  `UnlockedSession`, dengan bukti pasangan kunci yang sama seperti `completeLogin` (`VaultOpener`).
+- **`prfOutput` dihabiskan:** array-nya dinolkan begitu fungsi selesai, juga saat gagal. Harus 32 byte dan tidak semuanya
+  nol (array bekas pakai); selain itu `IllegalArgumentException`. Jangan simpan, log, atau kirim.
+- Session hasil passkey **tidak punya `unlockKey`** (`UnlockedSession.unlockKey == null`), jadi `PinUnlock.seal`
+  menolaknya. Selain itu semuanya jalan, termasuk `changeCredentials`, yang menghasilkan session dengan `unlockKey`.
+- Wrap tetap terbuka setelah `changeCredentials`; setelah `resetCredentials` → `KeyMismatch`. `prfOutput` dari passkey lain
+  → `IntegrityCheckFailure`.
+- Library tidak memanggil WebAuthn/Credential Manager; itu tugas app.
 
 ## Family key (`family/FamilyKeyring`)
 
@@ -451,6 +475,11 @@ try {
   `UnlockedSession`, dengan respons `POST /auth/pin/devices/{id}/unlock`. `INTEGRITY_CHECK_FAILURE` atau
   `INVALID_CIPHERTEXT_FORMAT` → hapus blob, minta password. Blob hanya tersegel dengan PIN dan `secret`; sebelum
   menyimpannya, **app** membungkusnya lagi dengan device key non-extractable miliknya sendiri.
+- Passkey: `passkeyPrfInput` (`Uint8Array` untuk `prf.eval.first`); `sealPasskeyUnlock(session, prfOutput)` →
+  `{ wrappedPrivateKeyBase64, wrappedSignPrivateKeyBase64 }`; `openPasskeyUnlock(prfOutput, wrappedPrivateKey, publicKey,
+  wrappedSignPrivateKey, signPublicKey)` → `UnlockedSession`. `prfOutput` disalin lalu dinolkan saat fungsi dipanggil,
+  sebelum promise selesai. `navigator.credentials` dipanggil **app**, bukan library.
+- `session.canSealPin`: `false` untuk session hasil passkey (`sealPinUnlock` → `INVALID_ARGUMENT`) dan yang sudah di-destroy.
 - `keyFingerprint(publicKeyBase64, signPublicKeyBase64)` → `{ safetyNumber, qrPayload }` untuk verifikasi
   key orang lain. Web tidak punya pin store aman; app menyimpan hasil verifikasinya sendiri.
 - Envelope: `sealEnvelope(session, userId, recipientPublicKey, context, plaintext)`,
@@ -495,11 +524,14 @@ Untuk pencarian transaksi tanpa membuka ulang envelope setiap kali. Hanya dipaka
 
 ```
 cacheKey = random(32)                                                       // per akun per perangkat
-wrapKey  = HKDF-SHA256(ikm=unlockKey, salt=null, info="uangku-local-cache-wrap-v1", 32)
+wrapKey  = HKDF-SHA256(ikm=signPrivateKeyDer, salt=null, info="uangku-local-cache-wrap-v2", 32)
 wrapped  = SealedData(AES-GCM(wrapKey, cacheKey))                           // disimpan (IndexedDB)
 chunk    = SealedData(AES-GCM(cacheKey, utf8(json)))                        // disimpan per potongan
 ```
 
+- **Kenapa dari private key signing:** nilainya sama untuk session password, PIN, maupun passkey (session passkey tidak
+  punya `unlockKey`). `v1` memakai `unlockKey`; cache dari versi itu gagal dengan `INTEGRITY_CHECK_FAILURE`: hapus, lalu
+  isi ulang dari server.
 - **Kenapa perlu:** di Node 24, `openEnvelope` ≈ **4 ms per field** (RSA-OAEP-4096 + import PEM
   setiap kali), sedangkan `openCacheChunk` untuk 500 baris (≈45 KiB JSON) ≈ **2,3 ms**. Contoh
   10.000 transaksi × 3 field terenkripsi: ≈ 2 menit lewat envelope, ≈ 0,05 detik lewat cache.
@@ -510,8 +542,7 @@ chunk    = SealedData(AES-GCM(cacheKey, utf8(json)))                        // d
   opaque. Akun atau session yang salah, maupun chunk yang diubah, menghasilkan
   `INTEGRITY_CHECK_FAILURE`. Handle yang sudah di-destroy menghasilkan `SESSION_DESTROYED`.
 - **Siklus hidup:**
-  - `changeCredentials`: `rewrapCacheKey`, simpan wrapped baru, lalu destroy session lama. Chunk
-    tidak perlu dienkripsi ulang.
+  - `changeCredentials`: tidak perlu apa-apa, wrapped lama tetap terbuka. `rewrapCacheKey` masih ada, tapi opsional.
   - `resetCredentials`: hapus seluruh cache.
   - "Kunci": destroy handle, cache tetap disimpan.
   - "Keluar dari perangkat ini": hapus Secret Key + cache, lalu destroy handle.
@@ -543,7 +574,7 @@ Hapus pin itu begitu `kotlin` di catalog ≥ 2.3.20. Target JS juga menambah pub
 
 `jsBrowserTest` butuh Chrome (Karma, `CHROME_BIN`); opsional.
 
-Fixture `KdfVectors.kt` (di-generate dari `php artisan uangku:kdf-vectors`) mengunci byte-identity Set A–F:
+Fixture `KdfVectors.kt` (di-generate dari `php artisan uangku:kdf-vectors`) mengunci byte-identity Set A–G:
 `unlockKey`/`authKey` @600k, konvergensi NFC/NFD, `salt=null`==`salt=""`, buka container/PEM/envelope
 buatan PHP. Gate ini = penutup kelas bug "Blocker #1" (derivasi klien ≠ server).
 
@@ -552,6 +583,9 @@ ditandatangani, tanda tangan PHP lolos verifikasi di sini (dan sebaliknya), `wra
 terbuka dengan HKDF yang sama, dan tujuh envelope rusak (revisi mundur, record/field lain, `kid` lain, bit
 `ct`/`ek`/`sig` dibalik) ditolak. `ek` Set F hanya byte pengisi (PHP tak punya OAEP-SHA256), jadi langkah RSA
 diuji round-trip di `HybridEnvelopeTest` saja.
+
+Set G (`PasskeyUnlockTest`, dan lewat facade di `UangkuCryptoTest`): `prfInput`, kedua wrap key, dan kedua wrap buatan PHP
+terbuka menjadi private key yang sama.
 
 > **Status iOS:** kode compile+link di Kotlin/Native; eksekusi test iOS-simulator menunggu iOS runtime
 > terinstall. `KeychainSecureStorage` memanggil Keychain asli (bukan lagi HashMap) tapi perilaku

@@ -4,6 +4,8 @@ import com.oratakashi.uangku.core.libs.core_crypto.encoding.EncodingUtils
 import com.oratakashi.uangku.core.libs.core_crypto.support.KdfVectors
 import kotlinx.coroutines.await
 import kotlinx.coroutines.test.runTest
+import org.khronos.webgl.Uint8Array
+import org.khronos.webgl.get
 import kotlin.js.Promise
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -93,6 +95,56 @@ class UangkuCryptoTest {
             rejectionOf(crypto.openEnvelope(me.session, envelope, EnvelopeContextInput("wallets", "x", "amount", walletId, 2), me.signPublicKeyBase64)).code,
         )
         listOf(me.session, attacker.session).forEach { it.destroy() }
+    }
+
+    private fun prf(offset: Int = 1) = Uint8Array(Array(32) { (it + offset).toByte() })
+
+    @Test
+    fun passkey_unlock_round_trip_and_error_codes() = runTest(timeout = timeout) {
+        val reg = crypto.prepareRegistration("correcthorse", null, iterations).await()
+        assertTrue(reg.session.canSealPin)
+        val used = prf()
+        val sealing = crypto.sealPasskeyUnlock(reg.session, used)
+        // Taken over at once, before the promise settles.
+        assertTrue((0 until used.length).all { used[it] == 0.toByte() })
+        val wraps = sealing.await()
+        fun unlock(prfOutput: Uint8Array, publicKey: String = reg.publicKeyBase64) = crypto.openPasskeyUnlock(
+            prfOutput, wraps.wrappedPrivateKeyBase64, publicKey, wraps.wrappedSignPrivateKeyBase64, reg.signPublicKeyBase64,
+        )
+
+        val envelope = seal(reg.session, "150000").await()
+        val session = unlock(prf()).await()
+        assertFalse(session.isDestroyed)
+        assertFalse(session.canSealPin)
+        assertEquals("150000", open(session, envelope, session.signPublicKeyBase64).await())
+
+        val secret = EncodingUtils.encodeBase64(ByteArray(32) { it.toByte() })
+        assertEquals("INVALID_ARGUMENT", rejectionOf(crypto.sealPinUnlock(session, "123456", secret)).code)
+        assertEquals("INTEGRITY_CHECK_FAILURE", rejectionOf(unlock(prf(offset = 2))).code)
+        val other = crypto.prepareRegistration("other", null, iterations).await()
+        assertEquals("KEY_MISMATCH", rejectionOf(unlock(prf(), other.publicKeyBase64)).code)
+        assertEquals("INVALID_ARGUMENT", rejectionOf(unlock(Uint8Array(31))).code)
+        assertEquals("INVALID_ARGUMENT", rejectionOf(crypto.sealPasskeyUnlock(session, used)).code)
+
+        session.destroy()
+        assertTrue(session.isDestroyed)
+        assertEquals("SESSION_DESTROYED", rejectionOf(crypto.sealPasskeyUnlock(session, prf())).code)
+        reg.session.destroy()
+        assertFalse(reg.session.canSealPin)
+    }
+
+    @Test
+    fun set_g_opens_through_the_facade() = runTest(timeout = timeout) {
+        val input = crypto.passkeyPrfInput
+        assertEquals(KdfVectors.setGPrfInput, ByteArray(input.length) { input[it] }.decodeToString())
+
+        val prfOutput = Uint8Array(EncodingUtils.decodeHex(KdfVectors.setGPrfOutputHex).toTypedArray())
+        val session = crypto.openPasskeyUnlock(
+            prfOutput, KdfVectors.setGPasskeyWrappedPrivateKey, KdfVectors.setGPublicKeyB64,
+            KdfVectors.setGPasskeyWrappedSignPrivateKey, KdfVectors.setGSignPublicKeyB64,
+        ).await()
+        assertEquals(KdfVectors.setGPublicKeyB64, session.publicKeyBase64)
+        session.destroy()
     }
 
     @Test

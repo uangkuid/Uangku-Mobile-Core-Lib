@@ -262,3 +262,12 @@ class FamilyInvitePreviewResult internal constructor(
     val familyName: String,
     val inviterName: String,
 )
+
+/** Output of [UangkuCrypto.sealPasskeyUnlock], for `POST /user/passkeys`. */
+@JsExport
+class PasskeyWrapsResult internal constructor(
+    /** Send as `wrapped_private_key`. */
+    val wrappedPrivateKeyBase64: String,
+    /** Send as `wrapped_sign_private_key`. */
+    val wrappedSignPrivateKeyBase64: String,
+)

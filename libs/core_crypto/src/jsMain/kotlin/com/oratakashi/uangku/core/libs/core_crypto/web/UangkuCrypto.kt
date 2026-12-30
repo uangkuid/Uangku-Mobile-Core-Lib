@@ -4,6 +4,7 @@ package com.oratakashi.uangku.core.libs.core_crypto.web
 
 import com.oratakashi.uangku.core.libs.core_crypto.account.DefaultAccountCrypto
 import com.oratakashi.uangku.core.libs.core_crypto.account.EncryptedVault
+import com.oratakashi.uangku.core.libs.core_crypto.account.PasskeyUnlock
 import com.oratakashi.uangku.core.libs.core_crypto.account.PinUnlock
 import com.oratakashi.uangku.core.libs.core_crypto.account.SaltChallenge
 import com.oratakashi.uangku.core.libs.core_crypto.asymmetric.RsaOaepCryptor
@@ -31,6 +32,9 @@ import com.oratakashi.uangku.core.libs.core_crypto.key.UangkuSecretKey
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.promise
+import org.khronos.webgl.Uint8Array
+import org.khronos.webgl.get
+import org.khronos.webgl.set
 import kotlin.js.Promise
 import com.oratakashi.uangku.core.libs.core_crypto.account.LoginPreparation as CoreLoginPreparation
 
@@ -69,6 +73,7 @@ class UangkuCrypto {
         )
     private val pinUnlock
         get() = PinUnlock(account, symmetricCipher, iterations = minimumIterations)
+    private val passkeyUnlock = PasskeyUnlock(asymmetricCryptor, symmetricCipher)
     private val hybridEnvelope = HybridEnvelopeCryptor(asymmetricCryptor, symmetricCipher)
     private val cacheKeyring = LocalCacheKeyring(symmetricCipher)
     private val familyKeyring = FamilyKeyring(asymmetricCryptor, hybridEnvelope)
@@ -154,10 +159,16 @@ class UangkuCrypto {
      * device `id`, under the app's non-extractable device key. [session] stays valid.
      *
      * Enrol only after a password login or after setting the PIN, not after [openPinUnlock]. A PIN
-     * that is not 6 digits or a secret that is not 32 bytes rejects with `INVALID_ARGUMENT`.
+     * that is not 6 digits or a secret that is not 32 bytes rejects with `INVALID_ARGUMENT`, and so
+     * does a session of [openPasskeyUnlock]: check [UnlockedSession.canSealPin] first.
      */
     fun sealPinUnlock(session: UnlockedSession, pin: String, serverSecretBase64: String): Promise<String> = launch {
         ensureAlive(session.isDestroyed)
+        if (!session.canSealPin) {
+            throw UangkuCryptoError(
+                UangkuCryptoError.INVALID_ARGUMENT, "A session unlocked with a passkey cannot seal a PIN",
+            )
+        }
         pinUnlock.seal(session.core, pin, serverSecretBase64)
     }
 
@@ -181,6 +192,60 @@ class UangkuCrypto {
             wrappedPrivateKeyBase64, publicKeyBase64, wrappedSignPrivateKeyBase64, signPublicKeyBase64,
         )
         UnlockedSession(pinUnlock.open(sealedUnlockKey, pin, serverSecretBase64, vault))
+    }
+
+    /**
+     * The PRF input (`prf.eval.first`) to ask a passkey for, the same for every user
+     * (`docs/encryption.md` §11.2). A new array on every read. The app itself calls
+     * `navigator.credentials`; this library only takes the PRF output.
+     */
+    val passkeyPrfInput: Uint8Array
+        get() = PasskeyUnlock.prfInput().let { bytes -> Uint8Array(bytes.size).also { for (i in bytes.indices) it[i] = bytes[i] } }
+
+    /**
+     * Wraps the [session]'s private keys for a passkey, for `POST /user/passkeys`. Works in any
+     * session, and the wraps outlive a password change (not a reset). [session] stays valid.
+     *
+     * [prfOutput] is the passkey's 32-byte PRF result for [passkeyPrfInput]. The call takes it over:
+     * the array is zeroed before this returns. Never store, log or send it. Any other size, or an
+     * array that was already used, rejects with `INVALID_ARGUMENT`.
+     */
+    fun sealPasskeyUnlock(session: UnlockedSession, prfOutput: Uint8Array): Promise<PasskeyWrapsResult> {
+        val secret = takeOver(prfOutput)
+        return launch {
+            try {
+                ensureAlive(session.isDestroyed)
+                val wraps = passkeyUnlock.seal(session.core, secret)
+                PasskeyWrapsResult(wraps.wrappedPrivateKeyBase64, wraps.wrappedSignPrivateKeyBase64)
+            } finally {
+                secret.fill(0)
+            }
+        }
+    }
+
+    /**
+     * Unlocks with a passkey: opens its wraps (`passkey_wrapped_private_key` and
+     * `passkey_wrapped_sign_private_key`) with [prfOutput], with the same key checks as
+     * [completeLogin]. [prfOutput] is taken over as in [sealPasskeyUnlock].
+     *
+     * The session does everything a password session does except [sealPinUnlock]
+     * ([UnlockedSession.canSealPin] is false). `INTEGRITY_CHECK_FAILURE` means the PRF output is not
+     * the one the wraps were made with; `KEY_MISMATCH` as in [completeLogin].
+     */
+    fun openPasskeyUnlock(
+        prfOutput: Uint8Array,
+        wrappedPrivateKeyBase64: String,
+        publicKeyBase64: String,
+        wrappedSignPrivateKeyBase64: String,
+        signPublicKeyBase64: String,
+    ): Promise<UnlockedSession> {
+        val secret = takeOver(prfOutput)
+        return launch {
+            val vault = EncryptedVault(
+                wrappedPrivateKeyBase64, publicKeyBase64, wrappedSignPrivateKeyBase64, signPublicKeyBase64,
+            )
+            UnlockedSession(passkeyUnlock.open(secret, vault))
+        }
     }
 
     /**
@@ -749,7 +814,7 @@ class UangkuCrypto {
 
     /**
      * Creates the device-local cache key for this account. Persist `wrappedCacheKeyBase64`; it can
-     * only be opened again with this account's unlockKey (i.e. after the password is entered).
+     * only be opened again in a session of this account, however it was unlocked.
      */
     fun createCacheKey(session: UnlockedSession): Promise<CacheKeyResult> = launch {
         ensureAlive(session.isDestroyed)
@@ -764,8 +829,8 @@ class UangkuCrypto {
     }
 
     /**
-     * Re-wraps [cacheKey] under [newSession] after [changeCredentials]; persist the result in place
-     * of the old wrapped key. Cached chunks stay valid — nothing needs re-encrypting.
+     * Re-wraps [cacheKey] for [newSession]; persist the result in place of the old wrapped key.
+     * Not needed after [changeCredentials], which keeps the key pairs the wrap depends on.
      */
     fun rewrapCacheKey(cacheKey: CacheKey, newSession: UnlockedSession): Promise<String> = launch {
         ensureAlive(cacheKey.isDestroyed || newSession.isDestroyed)
@@ -785,6 +850,13 @@ class UangkuCrypto {
     fun openCacheChunk(cacheKey: CacheKey, sealedBase64: String): Promise<String> = launch {
         ensureAlive(cacheKey.isDestroyed)
         symmetricCipher.open(cacheKey.core, SealedData.fromBase64(sealedBase64)).decodeToString()
+    }
+
+    /** Copies the caller's [source] at once and zeroes it, so nothing it does later can matter. */
+    private fun takeOver(source: Uint8Array): ByteArray {
+        val copy = ByteArray(source.length) { source[it] }
+        for (i in copy.indices) source[i] = 0
+        return copy
     }
 
     private fun ensureAlive(isDestroyed: Boolean) {

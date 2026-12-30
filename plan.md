@@ -1,25 +1,27 @@
-# Plan: unlock dengan PIN (`PinUnlock`)
+# Plan: unlock dengan passkey (`PasskeyUnlock`)
 
-> **Supersede:** plan Secret Key `ORATA-` sebelumnya sudah selesai dan di-merge di PR #13.
+> **Supersede:** plan unlock dengan PIN sebelumnya sudah selesai dan di-merge di PR #14 dan #15.
 
 ## Status
 
-Dikerjakan. Kontraknya `docs/encryption.md` §11.1 di Uangku-BE (PR uangkuid/Uangku-BE#260).
+Selesai dikerjakan, menunggu review. Kontraknya `docs/encryption.md` §11.2 di Uangku-BE (sudah di-merge, uangkuid/Uangku-BE#271).
 
 ## Context
 
-Sesi yang terkunci hanya bisa dibuka dengan password + Secret Key. Backend sekarang bisa menyimpan `secret` 32 byte per
-perangkat dan memberikannya hanya untuk PIN yang benar. Library belum punya cara menyegel `unlockKey` dengan PIN +
-`secret`, dan API web memang tidak mengekspos `unlockKey`.
+Backend sudah menerima passkey dan menyimpan kedua private key yang dibungkus turunan output PRF. Library belum bisa
+membungkus dan membukanya. Session hasil passkey tidak punya `unlockKey`, padahal `UnlockedSession` mewajibkannya dan
+kunci cache lokal diturunkan darinya.
 
 ## Steps
 
-1. `account/PinUnlock.kt` (`commonMain`): `seal` dan `open`. `open` memakai `AccountCrypto.completeLogin`, jadi bukti pasangan
-   kunci sama dengan login. Label HKDF baru di `KdfConstants`. Android dan iOS memakai kode yang sama; daftar di `cryptoModule`.
-2. `UangkuCrypto.sealPinUnlock` dan `openPinUnlock` (web).
-3. Test: `PinUnlockTest` (commonTest, termasuk known-answer 600k) dan `UangkuCryptoTest` (jsTest).
-4. `docs/core_crypto.md`.
+1. `account/PasskeyUnlock.kt` (`commonMain`): `seal`, `open`, `prfInput()`. Pembukaan vault dan bukti pasangan kunci pindah
+   ke `VaultOpener`, dipakai juga oleh `completeLogin`. Android dan iOS memakai kode yang sama; daftar di `cryptoModule`.
+2. `UnlockedSession.unlockKey` menjadi nullable (**breaking** untuk konsumen mobile yang membacanya); `PinUnlock.seal`
+   menolak session tanpa `unlockKey`.
+3. `LocalCacheKeyring`: wrap key dari private key signing, label `uangku-local-cache-wrap-v2`. Cache lama dibuat ulang.
+4. Web: `passkeyPrfInput`, `sealPasskeyUnlock`, `openPasskeyUnlock`, `session.canSealPin`.
+5. Test: Set G di `commonTest` dan lewat facade di `jsTest`; `docs/core_crypto.md`.
 
 ## Open questions
 
-- Mobile boleh tetap memakai Keystore/Keychain + biometrik (§13.1). `PinUnlock` tersedia, tapi tidak wajib.
+- Passkey di app mobile (Credential Manager / ASAuthorization) belum dirancang; `PasskeyUnlock` hanya butuh output PRF-nya.

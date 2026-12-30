@@ -41,7 +41,7 @@ class PinUnlockTest {
         val sealed = pinUnlock.seal(registered.session, pin, secret)
         val session = pinUnlock.open(sealed, pin, secret, vaultOf(registered))
 
-        assertContentEquals(registered.session.unlockKey.copyBytes(), session.unlockKey.copyBytes())
+        assertContentEquals(registered.session.unlockKey?.copyBytes(), session.unlockKey?.copyBytes())
         assertContentEquals(registered.session.privateKeyPem.copyBytes(), session.privateKeyPem.copyBytes())
         assertContentEquals(registered.session.signPrivateKeyDer.copyBytes(), session.signPrivateKeyDer.copyBytes())
         assertEquals(registered.publicKeyBase64, session.publicKeyBase64)
